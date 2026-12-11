@@ -23,7 +23,7 @@ jobs:
           - { name: Windows MSVC x86, os: windows-latest, cmake_args: "-A Win32" }
           - { name: macOS, os: macos-latest, cmake_args: "" }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake_args }}
       - name: Build
