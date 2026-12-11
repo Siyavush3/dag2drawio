@@ -138,7 +138,7 @@ jobs:
           | macOS (Intel and Apple Silicon) | `dag2drawio-*-Darwin.tar.gz` or the single file `dag2drawio-macos` |
           NOTES
           cat notes.md
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           name: dag2drawio ${{ github.ref_name }}
           body_path: notes.md
