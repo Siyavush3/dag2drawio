@@ -47,7 +47,7 @@ jobs:
           }
           & $iscc /Q "/DAppVersion=${{ steps.ver.outputs.version }}" "/DArch=${{ matrix.arch }}" "/DSourceDir=$PWD\dist" "/DOutputDir=$PWD\out" packaging\windows\dag2drawio.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-${{ matrix.arch }}
           path: out/*
@@ -71,7 +71,7 @@ jobs:
           mkdir -p ../out
           cp dag2drawio-*.tar.gz dag2drawio_*.deb ../out/
           strip -o ../out/dag2drawio-linux-x64 dag2drawio
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-x64
           path: out/*
@@ -94,7 +94,7 @@ jobs:
           mkdir -p ../out
           cp dag2drawio-*.tar.gz ../out/
           cp dag2drawio ../out/dag2drawio-macos
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: out/*
