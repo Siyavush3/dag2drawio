@@ -14,15 +14,19 @@ The best report has:
 
 ## Build and test
 
+The app needs Qt 6 (or Qt 5.15) with Widgets. Without Qt only the command line
+tool is built. Developer notes in Russian: [docs/ru/development.md](docs/ru/development.md).
+
 ```
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release   # -DCMAKE_PREFIX_PATH=<Qt dir> if CMake cannot find Qt
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
 ## Rules for code
 
-- C++17 and the standard library only. Do not add third-party dependencies.
+- The core (`src/core`) and the command line tool use C++17 and the standard
+  library only. Qt is used only in `src/gui`. Do not add other dependencies.
   The tool must stay small and work on old PCs with little memory.
 - Never execute or import user code. The analysis must stay static.
 - Never add network access.
@@ -30,6 +34,8 @@ ctest --test-dir build -C Release --output-on-failure
   small code sample to `analyzePython` or `analyzeSql` and check the result.
 - If a change affects the diagram, run the tool on `examples/` and open the
   result in draw.io. Update `docs/examples.drawio` when the output changes.
+- New interface text goes through `L("...")`. Add the Russian translation to
+  `src/gui/i18n.cpp`.
 - Format code with `clang-format` (the style is in `.clang-format`).
 
 ## Where things are
@@ -42,7 +48,9 @@ ctest --test-dir build -C Release --output-on-failure
 | `src/core/layout.cpp` | Layered layout |
 | `src/core/render.cpp` | draw.io, Mermaid and JSON output |
 | `src/cli/main.cpp` | Command line tool |
-| `src/gui/win_main.cpp` | Windows app |
+| `src/gui/mainwindow.cpp` | App window, settings, background run, self-test |
+| `src/gui/diagramview.cpp` | Diagram preview (QGraphicsView) |
+| `src/gui/i18n.cpp` | Russian translation of the interface |
 | `packaging/windows/dag2drawio.iss` | Inno Setup installer |
 
 ## Releases

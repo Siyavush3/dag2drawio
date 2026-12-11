@@ -49,7 +49,13 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ChangesEnvironment=yes
 ChangesAssociations=yes
+#if Arch == "x64"
+; Qt 6 needs Windows 10 1809 or newer.
+MinVersion=10.0.17763
+#else
+; The 32-bit build uses Qt 5.15 and works on Windows 7 SP1.
 MinVersion=6.1sp1
+#endif
 VersionInfoVersion={#AppVersion}
 VersionInfoProductName={#AppName}
 VersionInfoDescription={#AppName} setup
@@ -80,8 +86,8 @@ Name: "addtopath"; Description: "{cm:AddToPath}"
 Name: "contextmenu"; Description: "{cm:ContextMenu}"
 
 [Files]
-Source: "{#SourceDir}\bin\dag2drawio.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
-Source: "{#SourceDir}\bin\dag2drawio-gui.exe"; DestDir: "{app}\bin"; Flags: ignoreversion
+; The command line tool, the app, Qt libraries and plugins.
+Source: "{#SourceDir}\bin\*"; DestDir: "{app}\bin"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SourceDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\README.ru.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion

@@ -22,6 +22,28 @@ namespace d2d {
 
 const char* const kVersion = DAG2DRAWIO_VERSION;
 
+const char* modeName(Mode m) {
+    switch (m) {
+        case Mode::Sql: return "sql";
+        case Mode::Dag: return "dag";
+        default: return "all";
+    }
+}
+
+bool parseMode(const std::string& text, Mode& mode) {
+    std::string t = toLower(text);
+    if (t == "all" || t == "both") mode = Mode::All;
+    else if (t == "sql") mode = Mode::Sql;
+    else if (t == "dag" || t == "dags" || t == "python" || t == "py") mode = Mode::Dag;
+    else return false;
+    return true;
+}
+
+bool useTaskSql(const Options& opt) {
+    if (opt.taskSql >= 0) return opt.taskSql != 0;
+    return opt.mode != Mode::Dag;
+}
+
 namespace fs = std::filesystem;
 
 namespace {
@@ -223,7 +245,7 @@ public:
     }
 
     void analyzeTaskSql() {
-        if (!opt_.taskSql) return;
+        if (!useTaskSql(opt_)) return;
         for (size_t i = 0; i < dags.size(); ++i) {
             for (auto& t : dags[i].dag.tasks) {
                 TaskSql ts;
@@ -374,6 +396,12 @@ public:
         return n;
     }
 
+    int sqlTaskCount() const {
+        int n = 0;
+        for (auto& t : taskSql_) n += t.second.analyses.empty() ? 0 : 1;
+        return n;
+    }
+
 private:
     const std::vector<SourceFile>& files_;
     const Options& opt_;
@@ -496,18 +524,21 @@ std::vector<Graph> buildGraphs(const std::vector<SourceFile>& files, const Optio
     Graph lineage;
     lineage.name = "SQL lineage";
     SqlContext sqlCtx{&lineage, opt.queries};
+    const bool lineagePage = opt.mode != Mode::Dag;
+    const bool dagPages = opt.mode != Mode::Sql;
+    const bool readPython = dagPages || useTaskSql(opt);
 
-    if (opt.sql) {
-        for (const auto& f : files) {
-            if (!f.isSql) continue;
-            ++stats.sqlFiles;
-            SqlAnalysis a = analyzeSql(f.text, fileStem(f.path));
-            addSqlAnalysis(sqlCtx, a, f.path, {});
-        }
+    for (const auto& f : files) {
+        if (!f.isSql) continue;
+        ++stats.sqlFiles;
+        // In Dag mode the files are only used to resolve sql="file.sql" of tasks.
+        if (!lineagePage) continue;
+        SqlAnalysis a = analyzeSql(f.text, fileStem(f.path));
+        addSqlAnalysis(sqlCtx, a, f.path, {});
     }
 
     DagBuilder builder(files, opt, sqlCtx);
-    if (opt.python) {
+    if (readPython) {
         for (const auto& f : files) {
             if (f.isSql) continue;
             ++stats.pyFiles;
@@ -525,9 +556,12 @@ std::vector<Graph> buildGraphs(const std::vector<SourceFile>& files, const Optio
         builder.analyzeTaskSql();
     }
 
-    stats.dags = static_cast<int>(builder.dags.size());
-    stats.tasks = builder.taskCount();
-    if (!builder.dags.empty()) {
+    stats.sqlTasks = builder.sqlTaskCount();
+    if (dagPages) {
+        stats.dags = static_cast<int>(builder.dags.size());
+        stats.tasks = builder.taskCount();
+    }
+    if (dagPages && !builder.dags.empty()) {
         if (opt.split) {
             for (size_t i = 0; i < builder.dags.size(); ++i) {
                 pages.push_back(builder.buildPage({static_cast<int>(i)}, builder.dags[i].key));
@@ -538,13 +572,21 @@ std::vector<Graph> buildGraphs(const std::vector<SourceFile>& files, const Optio
             pages.push_back(builder.buildPage(all, builder.dags.size() == 1 ? builder.dags[0].key : "DAGs"));
         }
     }
-    if (!lineage.empty()) {
+    if (lineagePage && !lineage.empty()) {
         classifyTables(lineage);
         groupLineage(lineage, opt.sqlGroup);
         for (auto& n : lineage.nodes()) {
             if (n.kind == NodeKind::Table || n.kind == NodeKind::View) ++stats.tables;
         }
         pages.push_back(std::move(lineage));
+    } else if (!lineagePage) {
+        std::set<std::string> tables;
+        for (auto& p : pages) {
+            for (auto& n : p.nodes()) {
+                if (n.kind == NodeKind::Table || n.kind == NodeKind::View) tables.insert(n.id);
+            }
+        }
+        stats.tables = static_cast<int>(tables.size());
     }
     for (auto& p : pages) stats.edges += static_cast<int>(p.edges().size());
     stats.pages = static_cast<int>(pages.size());
@@ -564,11 +606,15 @@ std::string renderOutput(const std::vector<Graph>& pages, const Options& opt) {
 
 bool collectFiles(const Options& opt, std::vector<SourceFile>& files, std::string& error, const LogFn& log) {
     const uintmax_t maxSize = 20u * 1024u * 1024u;
+    // SQL files are needed for the lineage, and in Dag mode to resolve sql="file.sql" of tasks.
+    const bool wantSql = opt.mode != Mode::Dag || useTaskSql(opt);
+    // Python files are needed for DAGs, and in Sql mode for the SQL inside tasks.
+    const bool wantPython = opt.mode != Mode::Sql || useTaskSql(opt);
     auto consider = [&](const fs::path& p, const std::string& display) {
         std::string ext = pathToUtf8(p.extension());
         bool sql = isSqlExt(ext);
         bool py = toLower(ext) == ".py";
-        if (!(sql && opt.sql) && !(py && opt.python)) return;
+        if (!(sql && wantSql) && !(py && wantPython)) return;
         if (excluded(opt, display)) return;
         std::error_code ec;
         auto size = fs::file_size(p, ec);
@@ -626,7 +672,9 @@ bool collectFiles(const Options& opt, std::vector<SourceFile>& files, std::strin
     }
     std::sort(files.begin(), files.end(), [](const SourceFile& a, const SourceFile& b) { return a.path < b.path; });
     if (files.empty()) {
-        error = "no .sql or .py files found in the input";
+        if (!wantPython) error = "no .sql files found in the input";
+        else if (!wantSql) error = "no .py files found in the input";
+        else error = "no .sql or .py files found in the input";
         return false;
     }
     return true;
@@ -653,7 +701,9 @@ bool run(const Options& opt, RunStats& stats, std::string& error, const LogFn& l
         if (log) log("warning: " + w);
     }
     if (pages.empty()) {
-        error = "nothing to draw: no DAGs and no SQL data flow found";
+        if (opt.mode == Mode::Sql) error = "nothing to draw: no SQL that reads or writes tables was found";
+        else if (opt.mode == Mode::Dag) error = "nothing to draw: no DAGs were found";
+        else error = "nothing to draw: no DAGs and no SQL data flow found";
         return false;
     }
     std::string text = renderOutput(pages, opt);
@@ -663,11 +713,15 @@ bool run(const Options& opt, RunStats& stats, std::string& error, const LogFn& l
         if (stdoutText) *stdoutText = std::move(text);
         return true;
     }
-    fs::path op = pathFromUtf8(out);
+    return writeOutputFile(out, text, error);
+}
+
+bool writeOutputFile(const std::string& path, const std::string& text, std::string& error) {
+    fs::path op = pathFromUtf8(path);
     std::error_code ec;
     if (op.has_parent_path()) fs::create_directories(op.parent_path(), ec);
     if (!writeTextFile(op, text)) {
-        error = "cannot write output file: " + out;
+        error = "cannot write output file: " + path;
         return false;
     }
     return true;

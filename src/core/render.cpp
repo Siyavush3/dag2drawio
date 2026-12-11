@@ -379,6 +379,42 @@ std::string mermaidText(const std::string& s) {
 
 }  // namespace
 
+NodeLook nodeLook(const Node& n) {
+    switch (n.kind) {
+        case NodeKind::Dag: return {"#E6E6E6", "#666666", "#FCFCFC", Shape::Container, false};
+        case NodeKind::Group: return {"#E1D5E7", "#9673A6", "#FBF8FD", Shape::Container, true};
+        case NodeKind::Schema: return {"#DAE8FC", "#6C8EBF", "#F7FAFF", Shape::Container, false};
+        case NodeKind::Task: {
+            Palette p = taskPalette(n.variant);
+            return {p.fill, p.stroke, p.fill, Shape::Rounded, n.variant == "sensor"};
+        }
+        case NodeKind::Table: {
+            Palette p = tablePalette(n.variant);
+            bool dashed = n.variant == "temp" || n.variant == "ephemeral";
+            return {p.fill, p.stroke, p.fill, Shape::Cylinder, dashed};
+        }
+        case NodeKind::View: return {"#E1D5E7", "#9673A6", "#E1D5E7", Shape::View, true};
+        case NodeKind::External:
+            if (n.variant == "dag") return {"#F8CECC", "#B85450", "#F8CECC", Shape::Hexagon, false};
+            return {"#F5F5F5", "#666666", "#F5F5F5", Shape::Document, false};
+        case NodeKind::Dataset: return {"#FFF2CC", "#D6B656", "#FFF2CC", Shape::Parallelogram, false};
+        case NodeKind::Query: return {"#FFFFFF", "#999999", "#FFFFFF", Shape::Note, false};
+    }
+    return {"#DAE8FC", "#6C8EBF", "#DAE8FC", Shape::Rounded, false};
+}
+
+EdgeLook edgeLook(EdgeKind k) {
+    switch (k) {
+        case EdgeKind::Dependency: return {"#4D4D4D", false, 1.0};
+        case EdgeKind::Lineage: return {"#6C8EBF", false, 1.5};
+        case EdgeKind::CrossDag: return {"#B85450", true, 1.5};
+        case EdgeKind::TaskRead: return {"#9673A6", true, 1.0};
+        case EdgeKind::TaskWrite: return {"#D79B00", true, 1.0};
+        case EdgeKind::Dataset: return {"#B09500", true, 1.0};
+    }
+    return {"#4D4D4D", false, 1.0};
+}
+
 std::string renderDrawio(const std::vector<Graph>& pages, const RenderOptions& opt) {
     std::ostringstream out;
     out << "<mxfile host=\"" << xmlEscape(opt.generator) << "\" agent=\"" << xmlEscape(opt.generator)

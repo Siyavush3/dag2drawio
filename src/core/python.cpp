@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <map>
 #include <memory>
@@ -1982,7 +1983,7 @@ private:
                 return v;
             }
         }
-        if (e.s == "%" && l.k == Value::Str) return l;
+        if (e.s == "%" && l.k == Value::Str) return percentFormat(l, r);
         if (e.s == "|" && l.k == Value::Dict && r.k == Value::Dict) {
             Value v = l;
             v.keys.insert(v.keys.end(), r.keys.begin(), r.keys.end());
@@ -1990,6 +1991,57 @@ private:
             return v;
         }
         return Value{};
+    }
+
+    // "load_%s" % name, "%s_%d" % (a, b), "%(name)s" % {"name": x}. Keeps the format
+    // string as it is when an argument is not known.
+    static Value percentFormat(const Value& fmt, const Value& args) {
+        auto text = [](const Value& v, std::string& out) {
+            if (v.k != Value::Str && v.k != Value::Num) return false;
+            out += v.s;
+            return true;
+        };
+        const std::string& f = fmt.s;
+        std::string out;
+        size_t next = 0;
+        for (size_t i = 0; i < f.size(); ++i) {
+            if (f[i] != '%') {
+                out += f[i];
+                continue;
+            }
+            if (i + 1 < f.size() && f[i + 1] == '%') {
+                out += '%';
+                ++i;
+                continue;
+            }
+            size_t j = i + 1;
+            const Value* arg = nullptr;
+            if (j < f.size() && f[j] == '(') {
+                size_t close = f.find(')', j);
+                if (close == std::string::npos || args.k != Value::Dict) return fmt;
+                std::string key = f.substr(j + 1, close - j - 1);
+                for (size_t k = 0; k < args.keys.size() && k < args.items.size(); ++k)
+                    if (args.keys[k] == key) arg = &args.items[k];
+                j = close + 1;
+            } else if (args.k == Value::List) {
+                if (next < args.items.size()) arg = &args.items[next++];
+            } else if (next++ == 0) {
+                arg = &args;
+            }
+            size_t flags = j;
+            while (j < f.size() && std::strchr("-+ #0123456789.", f[j])) ++j;
+            if (j >= f.size() || !arg) return fmt;
+            std::string piece;
+            if (!text(*arg, piece)) return fmt;
+            // %05d and the like: pad numbers with zeros.
+            if (f[flags] == '0' && (f[j] == 'd' || f[j] == 'i')) {
+                size_t width = std::strtoul(f.c_str() + flags, nullptr, 10);
+                if (piece.size() < width) piece.insert(0, width - piece.size(), '0');
+            }
+            out += piece;
+            i = j;  // skips the conversion letter (s, d, i, r, f...)
+        }
+        return Value::str(out);
     }
 
     Value evalComp(const Expr& e) {

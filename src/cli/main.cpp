@@ -30,14 +30,20 @@ Output:
   -o, --output FILE        output file ("-" for stdout). Default: <input-name>.drawio
   -f, --format FORMAT      drawio (default), mermaid or json
 
-What to analyze:
-      --sql-only           only SQL files
-      --python-only        only Python DAG files
+What to document:
+  -m, --mode MODE          all (default): DAGs and SQL lineage
+                           sql: only SQL lineage (*.sql files and the SQL
+                                inside DAG tasks), no DAGs
+                           dag: only DAG structure, no tables
+      --sql-only           same as --mode sql
+      --dag-only           same as --mode dag (--python-only also works)
+      --task-sql           use the SQL of tasks (sql=, query=, *.sql templates).
+                           With --mode dag: show the tables each task reads and writes
+      --no-task-sql        ignore the SQL of tasks
       --all-python         parse every .py file, not only files that mention
                            airflow, prefect, dagster, DAG( or @task
   -x, --exclude PATTERN    skip files whose path matches (substring or * ? glob),
                            can be repeated
-      --no-task-sql        do not link SQL used by tasks (sql=, query=) to tables
       --no-queries         do not show SELECT statements that write nothing
 
 Diagram:
@@ -56,6 +62,7 @@ Examples:
   dag2drawio ./airflow/dags
   dag2drawio --split -o docs/pipelines.drawio dags/ sql/
   dag2drawio --sql-only --group-sql file -d TB warehouse/
+  dag2drawio --dag-only --split dags/
 )";
 
 #ifdef _WIN32
@@ -130,14 +137,19 @@ int main(int argc, char** argv) {
         } else if (a == "-x" || a == "--exclude") {
             if (!value(v)) return fail("missing value for " + a);
             opt.excludes.push_back(v);
+        } else if (a == "-m" || a == "--mode") {
+            if (!value(v)) return fail("missing value for " + a);
+            if (!d2d::parseMode(v, opt.mode)) return fail("--mode must be all, sql or dag");
         } else if (a == "--sql-only") {
-            opt.python = false;
-        } else if (a == "--python-only") {
-            opt.sql = false;
+            opt.mode = d2d::Mode::Sql;
+        } else if (a == "--dag-only" || a == "--python-only") {
+            opt.mode = d2d::Mode::Dag;
         } else if (a == "--all-python") {
             opt.allPython = true;
+        } else if (a == "--task-sql") {
+            opt.taskSql = 1;
         } else if (a == "--no-task-sql") {
-            opt.taskSql = false;
+            opt.taskSql = 0;
         } else if (a == "--no-queries") {
             opt.queries = false;
         } else if (a == "--split") {
@@ -158,7 +170,6 @@ int main(int argc, char** argv) {
         std::cout << kUsage;
         return 2;
     }
-    if (!opt.sql && !opt.python) return fail("--sql-only and --python-only cannot be used together");
 
     d2d::RunStats stats;
     std::string error, text;
@@ -174,10 +185,12 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (!quiet) {
+        std::cerr << "mode: " << d2d::modeName(opt.mode) << "\n";
         std::cerr << "SQL files: " << stats.sqlFiles << ", Python files: " << stats.pyFiles
                   << " (with pipelines: " << stats.pipelineFiles << ")\n";
-        std::cerr << "DAGs: " << stats.dags << ", tasks: " << stats.tasks << ", tables: " << stats.tables
-                  << ", links: " << stats.edges << ", pages: " << stats.pages << "\n";
+        if (opt.mode != d2d::Mode::Sql) std::cerr << "DAGs: " << stats.dags << ", tasks: " << stats.tasks << ", ";
+        if (opt.mode == d2d::Mode::Sql && stats.sqlTasks > 0) std::cerr << "tasks with SQL: " << stats.sqlTasks << ", ";
+        std::cerr << "tables: " << stats.tables << ", links: " << stats.edges << ", pages: " << stats.pages << "\n";
         std::cerr << "Written: " << stats.outputPath << "\n";
     }
     return 0;

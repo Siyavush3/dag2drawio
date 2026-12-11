@@ -1,9 +1,8 @@
-// Resources of dag2drawio-gui.exe (icon, manifest and version information)
+// Resources of dag2drawio-gui.exe (icon and version information)
 #include <windows.h>
 #include "version.h"
 
 1 ICON "app.ico"
-CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "app.manifest"
 
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION D2D_VERSION_RC

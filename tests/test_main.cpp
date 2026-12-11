@@ -357,6 +357,21 @@ with DAG("loop") as dag:
     CHECK_EQ(depsOf(a), std::string("load_a>end,load_b>end,load_c>end"));
 }
 
+TEST(py_percent_format) {
+    auto a = analyzePython(R"(
+with DAG("pct") as dag:
+    for i, name in enumerate(["a", "b"]):
+        EmptyOperator(task_id="load_%s" % name)
+        EmptyOperator(task_id="step_%02d_%s" % (i, name))
+    EmptyOperator(task_id="%(x)s_done" % {"x": "all"})
+    EmptyOperator(task_id="100%% %s" % unknown_value)
+)", "pct");
+    CHECK(findTask(a, "load_a") && findTask(a, "load_b"));
+    CHECK(findTask(a, "step_00_a") && findTask(a, "step_01_b"));
+    CHECK(findTask(a, "all_done"));
+    CHECK(findTask(a, "100%% %s"));
+}
+
 TEST(py_taskflow_and_mapping) {
     auto a = analyzePython(R"(
 from airflow.decorators import dag, task
@@ -676,6 +691,75 @@ TEST(split_mode_one_page_per_dag) {
     RunStats stats;
     auto pages = buildGraphs(files, opt, stats);
     CHECK_EQ(pages.size(), size_t(3));
+}
+
+size_t countKind(const Graph& g, NodeKind k) {
+    size_t n = 0;
+    for (auto& node : g.nodes()) n += node.kind == k ? 1 : 0;
+    return n;
+}
+
+TEST(mode_sql_only) {
+    Options opt;
+    opt.mode = Mode::Sql;
+    RunStats stats;
+    auto pages = buildGraphs(sampleFiles(), opt, stats);
+    CHECK_EQ(pages.size(), size_t(1));
+    const Graph& g = pages[0];
+    CHECK_EQ(g.name, std::string("SQL lineage"));
+    CHECK_EQ(countKind(g, NodeKind::Task), size_t(0));
+    CHECK_EQ(countKind(g, NodeKind::Dag), size_t(0));
+    CHECK_EQ(stats.dags, 0);
+    // Tables from the .sql file and from the SQL inside task "b".
+    CHECK(g.has("tbl:raw.x"));
+    CHECK(g.has("tbl:mart.y"));
+    CHECK_EQ(stats.sqlTasks, 2);
+    bool fromTask = false;
+    for (auto& e : g.edges()) {
+        if (e.from == "tbl:stg.x" && e.to == "tbl:mart.y" && e.label.find("etl.g.b") != std::string::npos) fromTask = true;
+    }
+    CHECK(fromTask);
+    // Without the SQL of tasks only the .sql file remains: stg.x -> mart.y disappears.
+    opt.taskSql = 0;
+    RunStats s2;
+    auto pages2 = buildGraphs(sampleFiles(), opt, s2);
+    CHECK_EQ(pages2.size(), size_t(1));
+    CHECK(pages2[0].has("tbl:raw.x"));
+    bool link = false;
+    for (auto& e : pages2[0].edges()) link = link || (e.from == "tbl:stg.x" && e.to == "tbl:mart.y");
+    CHECK(!link);
+    CHECK_EQ(s2.pyFiles, 0);
+}
+
+TEST(mode_dag_only) {
+    Options opt;
+    opt.mode = Mode::Dag;
+    RunStats stats;
+    auto pages = buildGraphs(sampleFiles(), opt, stats);
+    CHECK_EQ(pages.size(), size_t(1));
+    const Graph& g = pages[0];
+    CHECK(g.has("dag:etl/t:g.a"));
+    CHECK_EQ(countKind(g, NodeKind::Table), size_t(0));
+    CHECK_EQ(stats.tables, 0);
+    CHECK_EQ(stats.tasks, 3);
+    // With --task-sql the tables of tasks are shown, still without a lineage page.
+    opt.taskSql = 1;
+    RunStats s2;
+    auto pages2 = buildGraphs(sampleFiles(), opt, s2);
+    CHECK_EQ(pages2.size(), size_t(1));
+    CHECK(pages2[0].has("tbl:stg.x"));
+    CHECK(pages2[0].has("tbl:mart.y"));
+    CHECK(s2.tables >= 2);
+}
+
+TEST(mode_names) {
+    Mode m = Mode::All;
+    CHECK(parseMode("SQL", m) && m == Mode::Sql);
+    CHECK(parseMode("dag", m) && m == Mode::Dag);
+    CHECK(parseMode("python", m) && m == Mode::Dag);
+    CHECK(parseMode("all", m) && m == Mode::All);
+    CHECK(!parseMode("tables", m));
+    CHECK_EQ(std::string(modeName(Mode::Sql)), std::string("sql"));
 }
 
 }  // namespace

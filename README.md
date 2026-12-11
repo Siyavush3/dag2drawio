@@ -4,7 +4,7 @@
 
 <p align="center">
 Turn SQL scripts and Python DAGs (Airflow, Prefect, Dagster, dbt) into editable <a href="https://www.drawio.com/">draw.io</a> diagrams.<br>
-Offline. No API. No Python needed. One small exe.
+Offline. No API. No Python needed. A desktop app and a small command line tool.
 </p>
 
 <p align="center">
@@ -13,9 +13,11 @@ Offline. No API. No Python needed. One small exe.
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT"></a>
 </p>
 
-<p align="center"><b>English</b> · <a href="README.ru.md">Русский</a></p>
+<p align="center"><b>English</b> · <a href="README.ru.md">Русский</a> · <a href="docs/ru/README.md">Документация на русском</a></p>
 
 ---
+
+![dag2drawio app](docs/images/app-en-dag.png)
 
 ## What it does
 
@@ -30,6 +32,14 @@ writes one `.drawio` file that you can open in draw.io / diagrams.net, VS Code
 * **Both together.** When a task runs SQL (`sql=...`, `query=...`, a `.sql` file
   from `template_searchpath`), the task is linked to the tables it reads and writes.
 
+You choose what to document:
+
+| Mode | What is on the diagram | Command line |
+|---|---|---|
+| **DAGs and SQL** | DAG pages and a SQL lineage page; tasks linked to their tables | default, `--mode all` |
+| **SQL only** | Table lineage from `.sql` files and from the SQL inside tasks. No DAGs. | `--sql-only` |
+| **DAGs only** | Tasks, groups, dependencies, links between DAGs. No tables. | `--dag-only` |
+
 Try the result: [open `docs/examples.drawio` in diagrams.net](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FSiyavush3%2Fdag2drawio%2Fmain%2Fdocs%2Fexamples.drawio)
 (this diagram was made from the [`examples`](examples) folder).
 
@@ -38,9 +48,9 @@ Try the result: [open `docs/examples.drawio` in diagrams.net](https://app.diagra
 * **Nothing is executed.** Python code is parsed and interpreted symbolically.
   Your DAG files are never imported or run, so no Airflow or database is needed.
 * **Nothing leaves your computer.** There are no network calls, no telemetry, no API keys.
-* **Small.** Plain C++17 with no third-party libraries. The exe is about 1.5 MB.
-  A typical project uses 10–30 MB of RAM, so any PC with 4 GB of RAM is enough.
-  Windows 7 SP1+ x86/x64, Linux x64 and macOS are supported.
+* **Light.** The core is plain C++17 with no third-party libraries; the app uses Qt.
+  A typical project needs about 30 MB of RAM, a project with 3,000 tasks about 140 MB.
+  Any PC with 4 GB of RAM is enough.
 
 ## Install
 
@@ -48,30 +58,36 @@ Download a file from the [latest release](https://github.com/Siyavush3/dag2drawi
 
 | System | File | Notes |
 |---|---|---|
-| Windows | `dag2drawio-<ver>-setup-x64.exe` | Installer. Start menu shortcut, optional PATH entry, optional "Document with dag2drawio" item in the folder context menu. No admin rights needed. |
-| Windows (32-bit) | `dag2drawio-<ver>-setup-x86.exe` | Same installer for old 32-bit systems. |
-| Windows portable | `dag2drawio-<ver>-win64.zip` / `-win32.zip` | Unpack and run. |
-| Debian / Ubuntu | `dag2drawio_<ver>_amd64.deb` | `sudo apt install ./dag2drawio_<ver>_amd64.deb` |
-| Linux, other | `dag2drawio-<ver>-Linux.tar.gz` | Unpack, the binary is in `bin/`. A single binary `dag2drawio-linux-x64` is also attached. |
-| macOS | `dag2drawio-<ver>-Darwin.tar.gz` | Unpack, the binary is in `bin/`. |
+| Windows 10/11 64-bit | `dag2drawio-<ver>-setup-x64.exe` | Installer: app and command line tool. Optional PATH entry and "Document with dag2drawio" in the folder context menu. No admin rights needed. |
+| Windows 7/8/10 32-bit | `dag2drawio-<ver>-setup-x86.exe` | The same app built with Qt 5.15 for old systems. |
+| Windows portable | `dag2drawio-<ver>-win64.zip` / `-win32.zip` | Unpack and run `bin\dag2drawio-gui.exe`. |
+| Debian / Ubuntu 22.04+ | `dag2drawio_<ver>_amd64.deb` | `sudo apt install ./dag2drawio_<ver>_amd64.deb` |
+| Linux, other | `dag2drawio-<ver>-Linux.tar.gz` | The app needs Qt 6 from your distribution. |
+| Linux, command line only | `dag2drawio-linux-x64` | A single file. |
+| macOS 12+ | `dag2drawio-<ver>-Darwin.tar.gz` | `dag2drawio.app` and the command line tool. Intel and Apple Silicon. |
 
-The Windows builds include the runtime. You do not need to install Visual C++ Redistributable.
+The Windows builds include Qt and the runtime. You do not need to install anything else.
 
 ## Usage
 
-### Windows app
+### The app
 
-Start **dag2drawio** from the Start menu. Choose a folder (or drag it onto the
-window), press **Create diagram**, then **Open diagram**. You can also right-click a
-folder in Explorer and choose **Document with dag2drawio**.
+1. Start **dag2drawio**. Drag folders or files onto the window, or press **Add folder...**.
+2. Choose what to document: DAGs and SQL, SQL only or DAGs only.
+3. Press **Create diagram** (F5). The diagram appears in the window and is saved to a `.drawio` file.
+4. Click a shape to see its file and line, its links and its SQL. Search with Ctrl+F.
+5. Press **Open in draw.io** to edit the diagram, or **Save PNG...** for a picture.
+
+The interface is in English and Russian (**View → Language**).
+You can also right-click a folder in Explorer and choose **Document with dag2drawio**.
 
 ### Command line
 
 ```
-dag2drawio ./airflow/dags                  # writes dags.drawio next to the folder
+dag2drawio ./airflow/dags                  # writes dags.drawio
 dag2drawio dags/ sql/ -o docs/pipelines.drawio
-dag2drawio --split dags/                   # one draw.io page per DAG
 dag2drawio --sql-only --group-sql file -d TB warehouse/
+dag2drawio --dag-only --split dags/        # only DAGs, one page per DAG
 dag2drawio -f mermaid dags/ -o -           # Mermaid to stdout (for Markdown)
 dag2drawio -f json dags/ -o graph.json     # the graph as JSON
 ```
@@ -80,13 +96,14 @@ dag2drawio -f json dags/ -o graph.json     # the graph as JSON
 |---|---|
 | `-o, --output FILE` | Output file. `-` writes to stdout. Default: `<input-name>.drawio`. |
 | `-f, --format` | `drawio` (default), `mermaid` or `json`. |
+| `-m, --mode MODE` | `all` (default), `sql` or `dag`. |
+| `--sql-only`, `--dag-only` | Short forms of `--mode sql` and `--mode dag`. |
+| `--task-sql`, `--no-task-sql` | Use or ignore the SQL of tasks. On by default in `all` and `sql` modes; in `dag` mode `--task-sql` shows the tables next to the tasks. |
 | `-d, --direction` | `LR` (left to right, default) or `TB` (top to bottom). |
 | `--split` | One page per DAG. Default: all DAGs on one page. |
 | `--group-sql MODE` | Group tables by `schema` (default), `file` or `none`. |
-| `--sql-only`, `--python-only` | Analyze only one kind of file. |
 | `--all-python` | Parse every `.py` file. By default only files that mention airflow, prefect, dagster, `DAG(` or `@task` are parsed. |
 | `-x, --exclude PATTERN` | Skip paths that contain the text or match the `*` `?` glob. Can be repeated. |
-| `--no-task-sql` | Do not link the SQL of tasks to tables. |
 | `--no-queries` | Do not show `SELECT` statements that write nothing. |
 | `--edge-labels` | Show statement types (INSERT, MERGE, ...) on SQL edges. |
 | `--no-legend` | Do not add the legend. |
@@ -101,7 +118,8 @@ Folders such as `.git`, `venv`, `node_modules`, `target` and `dbt_packages` are 
   run: |
     curl -sLo dag2drawio https://github.com/Siyavush3/dag2drawio/releases/latest/download/dag2drawio-linux-x64
     chmod +x dag2drawio
-    ./dag2drawio dags/ sql/ -o docs/pipelines.drawio
+    ./dag2drawio --dag-only --split dags/ -o docs/dags.drawio
+    ./dag2drawio --sql-only sql/ dags/ -o docs/lineage.drawio
 ```
 
 ## What is recognized
@@ -112,7 +130,7 @@ Folders such as `.git`, `venv`, `node_modules`, `target` and `dbt_packages` are 
 * `>>`, `<<`, lists on both sides, `set_upstream`, `set_downstream`, `chain`, `chain_linear`, `cross_downstream`.
 * `TaskGroup` (with and as decorator `@task_group`), nested groups.
 * `.override(task_id=...)`, `.partial(...).expand(...)` (shown as mapped tasks).
-* Loops over literal lists, `range`, `enumerate`, `zip`, `dict.items()`; f-strings; helper functions that create tasks.
+* Loops over literal lists, `range`, `enumerate`, `zip`, `dict.items()`; f-strings, `str.format`, `%` formatting; helper functions that create tasks.
 * `ExternalTaskSensor`, `ExternalTaskMarker`, `TriggerDagRunOperator`: dashed links between DAGs.
 * Datasets / Assets: `outlets=`, `inlets=`, `schedule=[Dataset(...)]`.
 * SQL from `sql=`, `query=`, `bql=`, `.sql` files (relative to the DAG, `sql/` or `template_searchpath`).
@@ -141,7 +159,7 @@ Column-level lineage is not supported. If something you need is missing, please
 ## The diagram
 
 * Each DAG is a container. Task groups are nested containers.
-* Colors show the kind of task: sensor, SQL, Python, Bash, transfer, trigger, mapped.
+* Colors show the kind of task: sensor, SQL, Python, Bash, container, trigger, mapped.
 * Tables are colored by role: source (only read), intermediate, final (only written).
 * Hover over a shape to see its file and line, operator and SQL.
 * Each shape has the attributes `kind` and `defined_in`. You can use them in
@@ -151,22 +169,24 @@ Column-level lineage is not supported. If something you need is missing, please
 
 ## Build from source
 
-You need CMake 3.16+ and a C++17 compiler (MSVC 2019+, GCC 8+, Clang 7+, MinGW-w64).
+You need CMake 3.16+ and a C++17 compiler (MSVC 2019+, GCC 9+, Clang 9+, MinGW-w64 with GCC 9+).
+The app needs Qt 6 (or Qt 5.15) with the Widgets module. Without Qt only the
+command line tool is built.
 
 ```
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release      # add -DCMAKE_PREFIX_PATH=<Qt dir> if needed
 cmake --build build --config Release
 ctest --test-dir build -C Release
-cmake --install build --prefix ./dist      # or: cd build && cpack
+cmake --install build --prefix ./dist      # copies Qt next to the app on Windows and macOS
 ```
 
-CMake options: `DAG2DRAWIO_BUILD_TESTS`, `DAG2DRAWIO_BUILD_GUI` (Windows),
-`DAG2DRAWIO_STATIC_RUNTIME`, `DAG2DRAWIO_WIN_RESOURCES`. All are `ON` by default.
+CMake options: `DAG2DRAWIO_BUILD_GUI`, `DAG2DRAWIO_BUILD_TESTS`, `DAG2DRAWIO_STATIC_RUNTIME`,
+`DAG2DRAWIO_DEPLOY_QT`, `DAG2DRAWIO_WIN_RESOURCES`. All are `ON` by default.
 
 The Windows installer is made with [Inno Setup 6](https://jrsoftware.org/isinfo.php):
 
 ```
-iscc /DAppVersion=1.0.0 /DArch=x64 /DSourceDir=dist packaging\windows\dag2drawio.iss
+iscc /DAppVersion=1.0.0 /DArch=x64 /DSourceDir=%CD%\dist packaging\windows\dag2drawio.iss
 ```
 
 ### Project layout
@@ -174,10 +194,11 @@ iscc /DAppVersion=1.0.0 /DArch=x64 /DSourceDir=dist packaging\windows\dag2drawio
 ```
 src/core/   parsers (sql.cpp, python.cpp), graph, layout, draw.io/Mermaid/JSON output
 src/cli/    command line tool
-src/gui/    Windows app (Win32, no frameworks)
+src/gui/    desktop app (Qt Widgets)
 tests/      unit tests (no test framework needed)
 examples/   sample Airflow, Prefect, Dagster, dbt and SQL projects
 packaging/  Windows installer script
+docs/       documentation (Russian: docs/ru), example diagrams, screenshots
 ```
 
 ## Contributing

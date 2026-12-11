@@ -15,10 +15,17 @@ jobs:
     strategy:
       matrix:
         include:
-          - { arch: x64, platform: x64, zip: win64 }
-          - { arch: x86, platform: Win32, zip: win32 }
+          # Qt 6 needs Windows 10+. The 32-bit build uses Qt 5.15 and also works on Windows 7 SP1.
+          - { arch: x64, platform: x64, zip: win64, qt: "6.8.3", qt_arch: win64_msvc2022_64 }
+          - { arch: x86, platform: Win32, zip: win32, qt: "5.15.2", qt_arch: win32_msvc2019 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ matrix.qt }}
+          arch: ${{ matrix.qt_arch }}
+          cache: true
       - name: Version
         id: ver
         shell: bash
@@ -29,8 +36,16 @@ jobs:
           cmake --build build --config Release --parallel
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
-      - name: Install
+      - name: Install (with Qt libraries)
         run: cmake --install build --config Release --prefix dist
+      - name: Check the installed app starts
+        shell: pwsh
+        run: |
+          # Only the DLLs next to the app may be used, as on a user's computer.
+          $env:PATH = "C:\Windows\System32;C:\Windows"
+          $p = Start-Process -FilePath .\dist\bin\dag2drawio-gui.exe -Wait -PassThru -NoNewWindow `
+               -ArgumentList @("--self-test", "`"$PWD\selftest.drawio`"", "`"$PWD\examples`"")
+          if ($p.ExitCode -ne 0) { Write-Error "self-test failed: $($p.ExitCode)"; exit 1 }
       - name: Portable zip
         shell: pwsh
         run: |
@@ -47,17 +62,19 @@ jobs:
           }
           & $iscc /Q "/DAppVersion=${{ steps.ver.outputs.version }}" "/DArch=${{ matrix.arch }}" "/DSourceDir=$PWD\dist" "/DOutputDir=$PWD\out" packaging\windows\dag2drawio.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-${{ matrix.arch }}
           path: out/*
 
   linux:
     name: Linux x64
-    # The oldest supported runner, so the binary works on older glibc versions.
+    # The oldest supported runner, so the binaries work on older systems (Qt 6.2, glibc 2.35).
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - name: Install Qt
+        run: sudo apt-get update && sudo apt-get install -y qt6-base-dev qt6-qpa-plugins libgl1-mesa-dev
       - name: Build
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
@@ -71,7 +88,7 @@ jobs:
           mkdir -p ../out
           cp dag2drawio-*.tar.gz dag2drawio_*.deb ../out/
           strip -o ../out/dag2drawio-linux-x64 dag2drawio
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-x64
           path: out/*
@@ -80,10 +97,16 @@ jobs:
     name: macOS universal
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.3"
+          arch: clang_64
+          cache: true
       - name: Build
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
           cmake --build build --parallel
       - name: Test
         run: ctest --test-dir build --output-on-failure
@@ -94,7 +117,7 @@ jobs:
           mkdir -p ../out
           cp dag2drawio-*.tar.gz ../out/
           cp dag2drawio ../out/dag2drawio-macos
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: out/*
@@ -107,8 +130,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: assets
           merge-multiple: true
@@ -127,18 +150,18 @@ jobs:
           ' CHANGELOG.md > notes.md
           cat >> notes.md <<'NOTES'
 
-          ### Which file to download
+          ### Which file to download / Какой файл скачать
 
-          | System | File |
+          | System / Система | File / Файл |
           |---|---|
-          | Windows 10/11 (and 7/8) 64-bit | `dag2drawio-*-setup-x64.exe` (installer) or `dag2drawio-*-win64.zip` (portable) |
-          | Windows 32-bit | `dag2drawio-*-setup-x86.exe` or `dag2drawio-*-win32.zip` |
-          | Debian / Ubuntu | `dag2drawio_*_amd64.deb` |
-          | Other Linux | `dag2drawio-*-Linux.tar.gz` or the single file `dag2drawio-linux-x64` |
-          | macOS (Intel and Apple Silicon) | `dag2drawio-*-Darwin.tar.gz` or the single file `dag2drawio-macos` |
+          | Windows 10/11 64-bit | `dag2drawio-*-setup-x64.exe` (installer / установщик) or `dag2drawio-*-win64.zip` (portable) |
+          | Windows 7/8/10 32-bit | `dag2drawio-*-setup-x86.exe` or `dag2drawio-*-win32.zip` |
+          | Debian / Ubuntu 22.04+ | `dag2drawio_*_amd64.deb` (app + command line) |
+          | Other Linux | `dag2drawio-*-Linux.tar.gz` (the app needs Qt 6) or the single command line file `dag2drawio-linux-x64` |
+          | macOS 12+ (Intel and Apple Silicon) | `dag2drawio-*-Darwin.tar.gz` (dag2drawio.app + command line) or `dag2drawio-macos` |
           NOTES
           cat notes.md
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           name: dag2drawio ${{ github.ref_name }}
           body_path: notes.md

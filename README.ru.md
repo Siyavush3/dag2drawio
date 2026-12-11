@@ -4,7 +4,7 @@
 
 <p align="center">
 Превращает SQL-скрипты и Python DAG (Airflow, Prefect, Dagster, dbt) в редактируемые схемы <a href="https://www.drawio.com/">draw.io</a>.<br>
-Работает офлайн. Без API. Без Python. Один небольшой exe.
+Работает офлайн. Без API. Без Python. Приложение и небольшая программа командной строки.
 </p>
 
 <p align="center">
@@ -16,6 +16,11 @@
 <p align="center"><a href="README.md">English</a> · <b>Русский</b></p>
 
 ---
+
+![Окно dag2drawio](docs/images/app-ru-dag.png)
+
+**Подробная документация: [docs/ru](docs/ru/README.md)** — установка, работа в приложении,
+режимы, командная строка, что распознаётся, как читать схему, вопросы и проблемы.
 
 ## Что делает
 
@@ -30,150 +35,169 @@ Draw.io Integration), Confluence или Obsidian и править вручну�
 * **Вместе.** Если задача выполняет SQL (`sql=...`, `query=...`, файл `.sql` из
   `template_searchpath`), задача связывается с таблицами, которые она читает и пишет.
 
-Пример результата: [открыть `docs/examples.drawio` в diagrams.net](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FSiyavush3%2Fdag2drawio%2Fmain%2Fdocs%2Fexamples.drawio)
-(схема построена по папке [`examples`](examples)).
+Вы выбираете, что документировать:
+
+| Режим | Что на схеме | Командная строка |
+|---|---|---|
+| **DAG и SQL** | Страницы с DAG и страница происхождения данных SQL; задачи связаны со своими таблицами | по умолчанию, `--mode all` |
+| **Только SQL** | Происхождение таблиц из файлов `.sql` и из SQL внутри задач. Без DAG. | `--sql-only` |
+| **Только DAG** | Задачи, группы, зависимости, связи между DAG. Без таблиц. | `--dag-only` |
+
+Подробнее — в разделе [Режимы](docs/ru/modes.md).
+
+Посмотрите результат: [открыть `docs/examples.drawio` в diagrams.net](https://app.diagrams.net/#Uhttps%3A%2F%2Fraw.githubusercontent.com%2FSiyavush3%2Fdag2drawio%2Fmain%2Fdocs%2Fexamples.drawio)
+(схема сделана из папки [`examples`](examples)).
 
 ## Почему это безопасно и легко
 
-* **Код не выполняется.** Python разбирается и интерпретируется символьно.
-  Файлы DAG не импортируются и не запускаются, Airflow и база данных не нужны.
-* **Данные не уходят с компьютера.** Нет сетевых запросов, телеметрии и ключей API.
-* **Мало весит.** Чистый C++17 без сторонних библиотек. Exe около 1,5 МБ.
-  Обычный проект занимает 10–30 МБ памяти, поэтому хватит любого ПК с 4 ГБ ОЗУ.
-  Поддерживаются Windows 7 SP1+ x86/x64, Linux x64 и macOS.
+* **Ничего не запускается.** Код Python разбирается и интерпретируется символьно.
+  Файлы DAG не импортируются и не выполняются, поэтому Airflow и база данных не нужны.
+* **Ничего не уходит с компьютера.** Нет сетевых запросов, телеметрии, ключей API.
+* **Легко.** Ядро написано на C++17 без сторонних библиотек, приложение — на Qt.
+  Обычному проекту нужно около 30 МБ памяти, проекту на 3 000 задач — около 140 МБ.
+  Хватит любого компьютера с 4 ГБ ОЗУ.
 
 ## Установка
 
 Скачайте файл из [последнего релиза](https://github.com/Siyavush3/dag2drawio/releases/latest):
 
-| Система | Файл | Примечание |
+| Система | Файл | Примечания |
 |---|---|---|
-| Windows | `dag2drawio-<версия>-setup-x64.exe` | Установщик. Ярлык в меню «Пуск», по желанию добавление в PATH и пункт «Документировать в dag2drawio» в контекстном меню папки. Права администратора не нужны. |
-| Windows (32 бита) | `dag2drawio-<версия>-setup-x86.exe` | Тот же установщик для старых 32-битных систем. |
-| Windows без установки | `dag2drawio-<версия>-win64.zip` / `-win32.zip` | Распакуйте и запустите. |
-| Debian / Ubuntu | `dag2drawio_<версия>_amd64.deb` | `sudo apt install ./dag2drawio_<версия>_amd64.deb` |
-| Другой Linux | `dag2drawio-<версия>-Linux.tar.gz` | Распакуйте, программа в `bin/`. Также приложен отдельный файл `dag2drawio-linux-x64`. |
-| macOS | `dag2drawio-<версия>-Darwin.tar.gz` | Распакуйте, программа в `bin/`. |
+| Windows 10/11, 64 бита | `dag2drawio-<версия>-setup-x64.exe` | Установщик: приложение и программа командной строки. По желанию — путь в PATH и пункт «Документировать в dag2drawio» в меню папок. Права администратора не нужны. |
+| Windows 7/8/10, 32 бита | `dag2drawio-<версия>-setup-x86.exe` | То же приложение на Qt 5.15 для старых систем. |
+| Windows без установки | `dag2drawio-<версия>-win64.zip` / `-win32.zip` | Распакуйте и запустите `bin\dag2drawio-gui.exe`. |
+| Debian / Ubuntu 22.04+ | `dag2drawio_<версия>_amd64.deb` | `sudo apt install ./dag2drawio_<версия>_amd64.deb` |
+| Другой Linux | `dag2drawio-<версия>-Linux.tar.gz` | Приложению нужен Qt 6 из вашего дистрибутива. |
+| Linux, только командная строка | `dag2drawio-linux-x64` | Один файл. |
+| macOS 12+ | `dag2drawio-<версия>-Darwin.tar.gz` | `dag2drawio.app` и программа командной строки. Intel и Apple Silicon. |
 
-Сборки для Windows уже содержат среду выполнения. Visual C++ Redistributable ставить не нужно.
+В сборках для Windows уже есть Qt и всё остальное. Ничего дополнительно ставить не нужно.
+Подробнее — в разделе [Установка](docs/ru/install.md).
 
 ## Использование
 
-### Приложение для Windows
+### Приложение
 
-Запустите **dag2drawio** из меню «Пуск». Выберите папку (или перетащите её в
-окно), нажмите **Создать схему**, затем **Открыть схему**. Можно также нажать правой
-кнопкой на папку в Проводнике и выбрать **Документировать в dag2drawio**.
-Язык интерфейса (русский или английский) берётся из настроек Windows.
+1. Запустите **dag2drawio**. Перетащите папки или файлы в окно или нажмите **Добавить папку...**.
+2. Выберите, что документировать: DAG и SQL, только SQL или только DAG.
+3. Нажмите **Создать схему** (F5). Схема появится в окне и сохранится в файл `.drawio`.
+4. Нажмите на фигуру, чтобы увидеть файл и строку, связи и SQL. Поиск — Ctrl+F.
+5. Нажмите **Открыть в draw.io**, чтобы править схему, или **Сохранить PNG...** для картинки.
+
+Интерфейс на русском и английском (**Вид → Язык**). Также можно нажать правой кнопкой
+на папку в Проводнике и выбрать **Документировать в dag2drawio**.
+Подробнее — в разделе [Приложение](docs/ru/app.md).
 
 ### Командная строка
 
 ```
-dag2drawio ./airflow/dags                  # создаст dags.drawio рядом с папкой
+dag2drawio ./airflow/dags                  # запишет dags.drawio
 dag2drawio dags/ sql/ -o docs/pipelines.drawio
-dag2drawio --split dags/                   # отдельная страница на каждый DAG
 dag2drawio --sql-only --group-sql file -d TB warehouse/
-dag2drawio -f mermaid dags/ -o -           # Mermaid в stdout (для Markdown)
+dag2drawio --dag-only --split dags/        # только DAG, каждый на своей странице
+dag2drawio -f mermaid dags/ -o -           # Mermaid в консоль (для Markdown)
 dag2drawio -f json dags/ -o graph.json     # граф в JSON
 ```
 
 | Параметр | Значение |
 |---|---|
-| `-o, --output FILE` | Файл результата. `-` выводит в stdout. По умолчанию `<имя-входа>.drawio`. |
+| `-o, --output ФАЙЛ` | Файл результата. `-` — вывод в консоль. По умолчанию `<имя-входа>.drawio`. |
 | `-f, --format` | `drawio` (по умолчанию), `mermaid` или `json`. |
+| `-m, --mode РЕЖИМ` | `all` (по умолчанию), `sql` или `dag`. |
+| `--sql-only`, `--dag-only` | Короткие формы `--mode sql` и `--mode dag`. |
+| `--task-sql`, `--no-task-sql` | Использовать или не использовать SQL задач. По умолчанию включено в режимах `all` и `sql`; в режиме `dag` `--task-sql` показывает таблицы рядом с задачами. |
 | `-d, --direction` | `LR` (слева направо, по умолчанию) или `TB` (сверху вниз). |
-| `--split` | Отдельная страница на каждый DAG. По умолчанию все DAG на одной странице. |
-| `--group-sql MODE` | Группировать таблицы по `schema` (по умолчанию), `file` или `none`. |
-| `--sql-only`, `--python-only` | Анализировать только один вид файлов. |
-| `--all-python` | Разбирать все файлы `.py`. По умолчанию только файлы, где есть airflow, prefect, dagster, `DAG(` или `@task`. |
-| `-x, --exclude PATTERN` | Пропустить пути, которые содержат текст или подходят под маску `*` `?`. Можно повторять. |
-| `--no-task-sql` | Не связывать SQL задач с таблицами. |
-| `--no-queries` | Не показывать `SELECT`, которые ничего не записывают. |
+| `--split` | Каждый DAG на отдельной странице. По умолчанию все DAG на одной странице. |
+| `--group-sql РЕЖИМ` | Группировать таблицы по `schema` (по умолчанию), `file` или `none`. |
+| `--all-python` | Разбирать все файлы `.py`. По умолчанию — только файлы, где есть airflow, prefect, dagster, `DAG(` или `@task`. |
+| `-x, --exclude ШАБЛОН` | Пропустить пути, которые содержат текст или подходят под маску `*` `?`. Можно повторять. |
+| `--no-queries` | Не показывать `SELECT`, которые ничего не пишут. |
 | `--edge-labels` | Подписывать тип запроса (INSERT, MERGE, ...) на связях SQL. |
 | `--no-legend` | Не добавлять легенду. |
 | `-q`, `-v`, `-h` | Тихий режим, версия, справка. |
 
 Папки `.git`, `venv`, `node_modules`, `target`, `dbt_packages` и подобные пропускаются.
+Подробнее, с примерами для CI — в разделе [Командная строка](docs/ru/cli.md).
 
-### Обновление схем в CI
+### Схемы в CI
 
 ```yaml
 - name: Document pipelines
   run: |
     curl -sLo dag2drawio https://github.com/Siyavush3/dag2drawio/releases/latest/download/dag2drawio-linux-x64
     chmod +x dag2drawio
-    ./dag2drawio dags/ sql/ -o docs/pipelines.drawio
+    ./dag2drawio --dag-only --split dags/ -o docs/dags.drawio
+    ./dag2drawio --sql-only sql/ dags/ -o docs/lineage.drawio
 ```
 
 ## Что распознаётся
 
 **Airflow**
 * `DAG(...)`, `with DAG(...)`, `@dag`; `schedule`, `schedule_interval`, `tags`, `description`, `template_searchpath`.
-* Любой оператор с `task_id=`, `@task`, `@task.bash`, `@task.virtualenv` и другие формы `@task.*`.
+* Любой вызов оператора с `task_id=`, `@task`, `@task.bash`, `@task.virtualenv` и другие `@task.*`.
 * `>>`, `<<`, списки с обеих сторон, `set_upstream`, `set_downstream`, `chain`, `chain_linear`, `cross_downstream`.
 * `TaskGroup` (через `with` и декоратор `@task_group`), вложенные группы.
 * `.override(task_id=...)`, `.partial(...).expand(...)` (показываются как mapped-задачи).
-* Циклы по спискам, `range`, `enumerate`, `zip`, `dict.items()`; f-строки; функции, которые создают задачи.
+* Циклы по спискам, `range`, `enumerate`, `zip`, `dict.items()`; f-строки, `str.format`, форматирование через `%`; функции, которые создают задачи.
 * `ExternalTaskSensor`, `ExternalTaskMarker`, `TriggerDagRunOperator`: пунктирные связи между DAG.
 * Datasets / Assets: `outlets=`, `inlets=`, `schedule=[Dataset(...)]`.
-* SQL из `sql=`, `query=`, `bql=`, файлов `.sql` (рядом с DAG, в `sql/` или `template_searchpath`).
+* SQL из `sql=`, `query=`, `bql=`, файлов `.sql` (рядом с DAG, в `sql/` или в `template_searchpath`).
 
 **Prefect**: `@flow`, `@task`, вызовы, `.submit()`, `.map()`, `wait_for=`, передача данных через переменные.
 
 **Dagster**: `@op`, `@job`, `@graph`, `@asset` (зависимости из параметров и `deps=`).
 
-**dbt**: `ref()`, `source()`, `config(materialized=...)`, `this`, snapshots. Блоки Jinja и макросы пропускаются.
+**dbt**: `ref()`, `source()`, `config(materialized=...)`, `this`, снапшоты. Блоки Jinja и макросы пропускаются.
 
 **SQL**: `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `CREATE TABLE/VIEW ... AS`,
 `SELECT INTO`, `COPY`, `LOAD`, `INSERT ALL`, `ALTER ... RENAME`, `CLONE`, `LIKE`, CTE,
 подзапросы, временные таблицы, `GO` и `UPDATE alias FROM` из T-SQL. Диалекты:
 PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, BigQuery, Redshift, ClickHouse,
 Hive / Spark SQL, Teradata, Greenplum и другие с похожим синтаксисом.
-Комментарии, строки и имена в кавычках (`"x"`, `` `x` ``, `[x]`) обрабатываются.
+Обрабатываются комментарии, строки и имена в кавычках (`"x"`, `` `x` ``, `[x]`).
+
+Подробнее, с примерами кода — в разделе [Что распознаётся](docs/ru/recognition.md).
 
 ### Ограничения
 
 dag2drawio не запускает код. Задачи, которые строятся из данных, известных только
-во время работы (запрос к базе, ответ API, переменная окружения), увидеть нельзя.
-Динамический SQL, который собирается из строк во время работы, не разбирается.
-Происхождение на уровне колонок не поддерживается. Если чего-то не хватает,
+во время работы (запрос к базе, ответ API, переменная окружения), не видны.
+Динамический SQL, который склеивается во время работы, не разбирается.
+Происхождение на уровне колонок не строится. Если чего-то не хватает,
 [создайте issue](https://github.com/Siyavush3/dag2drawio/issues) с небольшим примером.
 
 ## Схема
 
 * Каждый DAG — контейнер. Группы задач — вложенные контейнеры.
-* Цвет показывает вид задачи: сенсор, SQL, Python, Bash, перенос данных, триггер, mapped.
-* Таблицы окрашены по роли: источник (только чтение), промежуточная, итоговая (только запись).
-* При наведении на фигуру видно файл и строку, оператор и SQL.
-* У каждой фигуры есть атрибуты `kind` и `defined_in`. Их видно в draw.io
-  через «Edit Data», по ним работает поиск.
-* Раскладка слоистая (Sugiyama) с уменьшением пересечений. После этого любые
-  элементы можно двигать, draw.io сохраняет связи.
+* Цвет показывает вид задачи: сенсор, SQL, Python, Bash, контейнер, триггер, mapped.
+* Таблицы раскрашены по роли: источник (только читается), промежуточная, итоговая (только пишется).
+* Наведите мышь на фигуру, чтобы увидеть файл и строку, оператор и SQL.
+* У каждой фигуры есть атрибуты `kind` и `defined_in`. Их видно в «Изменить данные»
+  в draw.io, по ним работает поиск.
+* Раскладка слоистая (Sugiyama) с уменьшением пересечений. После неё всё можно
+  двигать — draw.io сохраняет связи.
+
+Подробнее — в разделе [Как читать схему](docs/ru/diagram.md).
 
 ## Сборка из исходников
 
-Нужны CMake 3.16+ и компилятор C++17 (MSVC 2019+, GCC 8+, Clang 7+, MinGW-w64).
+Нужны CMake 3.16+ и компилятор C++17 (MSVC 2019+, GCC 9+, Clang 9+, MinGW-w64 с GCC 9+).
+Для приложения нужен Qt 6 (или Qt 5.15) с модулем Widgets. Без Qt собирается только
+программа командной строки.
 
 ```
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release      # при необходимости -DCMAKE_PREFIX_PATH=<папка Qt>
 cmake --build build --config Release
 ctest --test-dir build -C Release
-cmake --install build --prefix ./dist      # или: cd build && cpack
+cmake --install build --prefix ./dist      # в Windows и macOS копирует Qt рядом с приложением
 ```
 
-Параметры CMake: `DAG2DRAWIO_BUILD_TESTS`, `DAG2DRAWIO_BUILD_GUI` (Windows),
-`DAG2DRAWIO_STATIC_RUNTIME`, `DAG2DRAWIO_WIN_RESOURCES`. Все включены по умолчанию.
-
-Установщик для Windows собирается в [Inno Setup 6](https://jrsoftware.org/isinfo.php):
-
-```
-iscc /DAppVersion=1.0.0 /DArch=x64 /DSourceDir=dist packaging\windows\dag2drawio.iss
-```
+Подробнее — в разделе [Для разработчиков](docs/ru/development.md).
 
 ## Участие
 
-Больше всего помогают сообщения об ошибках с небольшим примером кода. См.
-[CONTRIBUTING.md](CONTRIBUTING.md).
+Самая полезная помощь — сообщение об ошибке с небольшим примером кода.
+См. [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Лицензия
 

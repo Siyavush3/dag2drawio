@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=dag2drawio
+GenericName=DAG and SQL documentation
+GenericName[ru]=Документирование DAG и SQL
+Comment=Document SQL and Python DAGs as draw.io diagrams
+Comment[ru]=Схемы draw.io из SQL и Python DAG
+Exec=dag2drawio-gui %F
+Icon=dag2drawio
+Terminal=false
+Categories=Development;
+MimeType=inode/directory;
