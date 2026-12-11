@@ -436,7 +436,8 @@ void DiagramView::showGraph(const d2d::Graph& graph, bool leftToRight) {
     }
     QRectF all = scene()->itemsBoundingRect().adjusted(-60, -60, 60, 60);
     scene()->setSceneRect(all);
-    zoomToFit();
+    zoomToReadable();
+    autoFit_ = true;
 }
 
 void DiagramView::applyHighlight(const QString& selected) {
@@ -465,7 +466,7 @@ void DiagramView::applyHighlight(const QString& selected) {
     for (auto* e : edges_) {
         bool on = focus.contains(e->from()) || focus.contains(e->to());
         e->setActive(on);
-        e->setOpacity(on ? 1.0 : 0.12);
+        e->setOpacity(on ? 1.0 : 0.3);
         if (on) {
             active.insert(e->from());
             active.insert(e->to());
@@ -484,8 +485,8 @@ void DiagramView::applyHighlight(const QString& selected) {
     for (auto it = nodes_.begin(); it != nodes_.end(); ++it) {
         NodeItem* n = it.value();
         if (active.contains(it.key())) n->setOpacity(1.0);
-        else if (containers.contains(it.key())) n->setOpacity(0.8);
-        else n->setOpacity(n->isContainer() ? 0.45 : 0.18);
+        else if (containers.contains(it.key())) n->setOpacity(0.9);
+        else n->setOpacity(n->isContainer() ? 0.6 : 0.4);
     }
 }
 
@@ -521,12 +522,14 @@ bool DiagramView::selectNode(const QString& id) {
     if (!n) return false;
     scene()->clearSelection();
     n->setSelected(true);
+    autoFit_ = false;
     if (transform().m11() < 0.75) scaleBy(0.75 / transform().m11());
     centerOn(n);
     return true;
 }
 
 void DiagramView::scaleBy(double factor) {
+    autoFit_ = false;
     double current = transform().m11();
     double target = std::clamp(current * factor, 0.05, 4.0);
     scale(target / current, target / current);
@@ -536,10 +539,16 @@ void DiagramView::zoomIn() { scaleBy(1.25); }
 void DiagramView::zoomOut() { scaleBy(1 / 1.25); }
 
 void DiagramView::zoomReset() {
+    autoFit_ = false;
     resetTransform();
 }
 
 void DiagramView::zoomToFit() {
+    autoFit_ = false;
+    fitAll();
+}
+
+void DiagramView::fitAll() {
     if (nodes_.isEmpty()) return;
     QRectF r = scene()->itemsBoundingRect().adjusted(-30, -30, 30, 30);
     fitInView(r, Qt::KeepAspectRatio);
@@ -551,7 +560,30 @@ void DiagramView::zoomToFit() {
     }
 }
 
+void DiagramView::zoomToReadable() {
+    if (nodes_.isEmpty()) return;
+    const double minReadable = 0.65;
+    QRectF r = scene()->itemsBoundingRect().adjusted(-30, -30, 30, 30);
+    fitAll();
+    if (transform().m11() >= minReadable) return;
+    resetTransform();
+    scale(minReadable, minReadable);
+    const QSizeF vis(viewport()->width() / minReadable, viewport()->height() / minReadable);
+    centerOn(r.left() + vis.width() / 2, r.top() + std::min(vis.height(), r.height()) / 2);
+}
+
+void DiagramView::resizeEvent(QResizeEvent* event) {
+    QGraphicsView::resizeEvent(event);
+    if (autoFit_) zoomToReadable();
+}
+
+void DiagramView::mousePressEvent(QMouseEvent* event) {
+    autoFit_ = false;
+    QGraphicsView::mousePressEvent(event);
+}
+
 void DiagramView::wheelEvent(QWheelEvent* event) {
+    autoFit_ = false;
     if (event->modifiers() & Qt::ShiftModifier) {
         horizontalScrollBar()->setValue(horizontalScrollBar()->value() - event->angleDelta().y());
         event->accept();

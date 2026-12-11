@@ -956,7 +956,7 @@ int MainWindow::selfTest(const QStringList& in, const QString& output) {
             resize(1360, 820);
             show();
             QApplication::processEvents();
-            view_->zoomToFit();
+            view_->zoomToReadable();
             const QString sel = qEnvironmentVariable(m == d2d::Mode::Sql ? "D2D_SCREENSHOT_SELECT_SQL" : "D2D_SCREENSHOT_SELECT");
             if (!sel.isEmpty()) view_->selectNode(sel);
             QApplication::processEvents();
