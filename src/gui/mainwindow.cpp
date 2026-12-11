@@ -411,7 +411,7 @@ void MainWindow::buildMenus() {
     langs->addAction(actEn_);
 
     helpMenu_ = menuBar()->addMenu(QString());
-    actDocs_ = helpMenu_->addAction(QString(), this, [this]() {
+    actDocs_ = helpMenu_->addAction(QString(), this, []() {
         QString path = language() == Lang::Ru ? "/blob/main/docs/ru/README.md" : "#readme";
         QDesktopServices::openUrl(QUrl(QString(kRepoUrl) + path));
     });

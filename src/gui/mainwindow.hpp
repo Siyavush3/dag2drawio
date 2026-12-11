@@ -184,7 +184,6 @@ private:
     QString lastOutput_;
     QString lastDir_;
     bool outputAuto_ = true;
-    bool settingOutput_ = false;
     d2d::RunStats lastStats_;
     bool hasStats_ = false;
 };

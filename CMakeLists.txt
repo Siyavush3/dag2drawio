@@ -86,6 +86,15 @@ if(DAG2DRAWIO_BUILD_GUI)
             message(FATAL_ERROR "The desktop app needs Qt 5.15 or Qt 6 (found ${Qt5Widgets_VERSION})")
         endif()
         message(STATUS "Desktop app: Qt ${QT_VERSION_MAJOR} (${QT_DIR})")
+        # Qt 6.8 and older link the AGL framework on macOS, but the macOS 26 SDK
+        # no longer has it and the app does not need it: drop it from the link.
+        if(APPLE AND TARGET WrapOpenGL::WrapOpenGL)
+            get_target_property(D2D_GL_LIBS WrapOpenGL::WrapOpenGL INTERFACE_LINK_LIBRARIES)
+            if(D2D_GL_LIBS)
+                list(FILTER D2D_GL_LIBS EXCLUDE REGEX "(^|[/ ])AGL(\\.framework)?$")
+                set_target_properties(WrapOpenGL::WrapOpenGL PROPERTIES INTERFACE_LINK_LIBRARIES "${D2D_GL_LIBS}")
+            endif()
+        endif()
     else()
         message(WARNING "Qt Widgets was not found: only the command line tool is built. "
                         "Install Qt 6 (or 5.15) or pass -DDAG2DRAWIO_BUILD_GUI=OFF.")
