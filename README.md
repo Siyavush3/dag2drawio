@@ -31,6 +31,12 @@ writes one `.drawio` file that you can open in draw.io / diagrams.net, VS Code
   writes which tables.
 * **Both together.** When a task runs SQL (`sql=...`, `query=...`, a `.sql` file
   from `template_searchpath`), the task is linked to the tables it reads and writes.
+* **Inside the task code.** It follows the functions a task runs: SQL passed to
+  `cursor.execute(...)` or any other call, a `.sql` file opened with `open()`,
+  Kafka topics and S3.
+* **Data flow overview.** With two or more DAGs the first page shows each DAG as
+  one block between the tables, Kafka topics and S3 it reads and writes:
+  `Kafka → DAG → S3 → DAG → tables → DAG → mart`.
 
 You choose what to document:
 
@@ -101,6 +107,8 @@ dag2drawio -f json dags/ -o graph.json     # the graph as JSON
 | `--task-sql`, `--no-task-sql` | Use or ignore the SQL of tasks. On by default in `all` and `sql` modes; in `dag` mode `--task-sql` shows the tables next to the tasks. |
 | `-d, --direction` | `LR` (left to right, default) or `TB` (top to bottom). |
 | `--split` | One page per DAG. Default: all DAGs on one page. |
+| `--no-flow` | No "Data flow" page (each DAG as one block between the data it reads and writes). |
+| `--keep-temp-tables` | Show technical copies (`x_tmp`, `x_tmp_local`, `x_local` ...) as separate tables. By default they are shown as `x`. |
 | `--group-sql MODE` | Group tables by `schema` (default), `file` or `none`. |
 | `--all-python` | Parse every `.py` file. By default only files that mention airflow, prefect, dagster, `DAG(` or `@task` are parsed. |
 | `-x, --exclude PATTERN` | Skip paths that contain the text or match the `*` `?` glob. Can be repeated. |
@@ -130,7 +138,8 @@ Folders such as `.git`, `venv`, `node_modules`, `target` and `dbt_packages` are 
 * `>>`, `<<`, lists on both sides, `set_upstream`, `set_downstream`, `chain`, `chain_linear`, `cross_downstream`.
 * `TaskGroup` (with and as decorator `@task_group`), nested groups.
 * `.override(task_id=...)`, `.partial(...).expand(...)` (shown as mapped tasks).
-* Loops over literal lists, `range`, `enumerate`, `zip`, `dict.items()`; f-strings, `str.format`, `%` formatting; helper functions that create tasks.
+* Loops over literal lists, `range`, `enumerate`, `zip`, `dict.items()`, dict keys; f-strings with any expression (`f"{dag.dag_id}_load"`), `str.format`, `%` formatting, slices, string methods; `__file__`, `os.path` and `pathlib`; helper functions that create tasks.
+* The code a task runs (`@task` body, `python_callable=`, the functions they call): SQL passed to any call, `.sql` files read with `open()` / `Path.read_text()`, Kafka topics (`topic=`), S3 (`s3://`, `*_s3` calls), `<A>To<B>Operator` transfers. A DAG name like `KAFKA2S3_x` or `s3_to_ch_x` fills in what the code does not show.
 * `ExternalTaskSensor`, `ExternalTaskMarker`, `TriggerDagRunOperator`: dashed links between DAGs.
 * Datasets / Assets: `outlets=`, `inlets=`, `schedule=[Dataset(...)]`.
 * SQL from `sql=`, `query=`, `bql=`, `.sql` files (relative to the DAG, `sql/` or `template_searchpath`).
@@ -142,7 +151,8 @@ Folders such as `.git`, `venv`, `node_modules`, `target` and `dbt_packages` are 
 **dbt**: `ref()`, `source()`, `config(materialized=...)`, `this`, snapshots. Jinja blocks and macros are skipped.
 
 **SQL**: `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `CREATE TABLE/VIEW ... AS`,
-`SELECT INTO`, `COPY`, `LOAD`, `INSERT ALL`, `ALTER ... RENAME`, `CLONE`, `LIKE`, CTEs,
+`SELECT INTO`, `COPY`, `LOAD`, `INSERT ALL`, `ALTER ... RENAME`, `RENAME TABLE`,
+ClickHouse `EXCHANGE TABLES` and `ON CLUSTER`, `CLONE`, `LIKE`, CTEs,
 subqueries, temporary tables, T-SQL `GO` and `UPDATE alias FROM`. Dialects:
 PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, BigQuery, Redshift, ClickHouse,
 Hive / Spark SQL, Teradata, Greenplum and others with similar syntax.
@@ -158,6 +168,11 @@ Column-level lineage is not supported. If something you need is missing, please
 
 ## The diagram
 
+* The "Data flow" page (two or more DAGs): each DAG is one block with its
+  description, schedule and number of tasks; tables are grouped by schema,
+  with read-only (reference) tables in their own box.
+* Technical copies of a table (`_tmp`, `_tmp_local`, `_local`, `_new`, `_old`,
+  `_bak` ...) are shown as the table itself; the names are in its tooltip.
 * Each DAG is a container. Task groups are nested containers.
 * Colors show the kind of task: sensor, SQL, Python, Bash, container, trigger, mapped.
 * Tables are colored by role: source (only read), intermediate, final (only written).

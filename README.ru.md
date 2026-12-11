@@ -34,6 +34,12 @@ Draw.io Integration), Confluence или Obsidian и править вручну�
   таблиц читает и в какие пишет.
 * **Вместе.** Если задача выполняет SQL (`sql=...`, `query=...`, файл `.sql` из
   `template_searchpath`), задача связывается с таблицами, которые она читает и пишет.
+* **Код внутри задач.** Программа заходит в функции, которые выполняет задача: SQL,
+  переданный в `cursor.execute(...)` или любой другой вызов, файл `.sql`, открытый через
+  `open()`, топики Kafka и S3.
+* **Обзор потоков данных.** Если DAG два или больше, первая страница показывает каждый DAG
+  одним блоком между таблицами, топиками Kafka и S3, которые он читает и пишет:
+  `Kafka → DAG → S3 → DAG → таблицы → DAG → витрина`.
 
 Вы выбираете, что документировать:
 
@@ -108,6 +114,8 @@ dag2drawio -f json dags/ -o graph.json     # граф в JSON
 | `--task-sql`, `--no-task-sql` | Использовать или не использовать SQL задач. По умолчанию включено в режимах `all` и `sql`; в режиме `dag` `--task-sql` показывает таблицы рядом с задачами. |
 | `-d, --direction` | `LR` (слева направо, по умолчанию) или `TB` (сверху вниз). |
 | `--split` | Каждый DAG на отдельной странице. По умолчанию все DAG на одной странице. |
+| `--no-flow` | Без страницы «Потоки данных» (каждый DAG одним блоком между данными, которые он читает и пишет). |
+| `--keep-temp-tables` | Показывать технические копии (`x_tmp`, `x_tmp_local`, `x_local`...) отдельными таблицами. По умолчанию они показываются как `x`. |
 | `--group-sql РЕЖИМ` | Группировать таблицы по `schema` (по умолчанию), `file` или `none`. |
 | `--all-python` | Разбирать все файлы `.py`. По умолчанию — только файлы, где есть airflow, prefect, dagster, `DAG(` или `@task`. |
 | `-x, --exclude ШАБЛОН` | Пропустить пути, которые содержат текст или подходят под маску `*` `?`. Можно повторять. |
@@ -138,7 +146,8 @@ dag2drawio -f json dags/ -o graph.json     # граф в JSON
 * `>>`, `<<`, списки с обеих сторон, `set_upstream`, `set_downstream`, `chain`, `chain_linear`, `cross_downstream`.
 * `TaskGroup` (через `with` и декоратор `@task_group`), вложенные группы.
 * `.override(task_id=...)`, `.partial(...).expand(...)` (показываются как mapped-задачи).
-* Циклы по спискам, `range`, `enumerate`, `zip`, `dict.items()`; f-строки, `str.format`, форматирование через `%`; функции, которые создают задачи.
+* Циклы по спискам, `range`, `enumerate`, `zip`, `dict.items()`, ключам словаря; f-строки с любыми выражениями (`f"{dag.dag_id}_load"`), `str.format`, форматирование через `%`, срезы, методы строк; `__file__`, `os.path` и `pathlib`; функции, которые создают задачи.
+* Код, который выполняет задача (тело `@task`, `python_callable=`, вызываемые ими функции): SQL в любом вызове, файлы `.sql`, прочитанные через `open()` / `Path.read_text()`, топики Kafka (`topic=`), S3 (`s3://`, вызовы `*_s3`), переносы `<A>To<B>Operator`. Имя DAG вида `KAFKA2S3_x` или `s3_to_ch_x` дополняет то, чего не видно в коде.
 * `ExternalTaskSensor`, `ExternalTaskMarker`, `TriggerDagRunOperator`: пунктирные связи между DAG.
 * Datasets / Assets: `outlets=`, `inlets=`, `schedule=[Dataset(...)]`.
 * SQL из `sql=`, `query=`, `bql=`, файлов `.sql` (рядом с DAG, в `sql/` или в `template_searchpath`).
@@ -150,7 +159,8 @@ dag2drawio -f json dags/ -o graph.json     # граф в JSON
 **dbt**: `ref()`, `source()`, `config(materialized=...)`, `this`, снапшоты. Блоки Jinja и макросы пропускаются.
 
 **SQL**: `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `CREATE TABLE/VIEW ... AS`,
-`SELECT INTO`, `COPY`, `LOAD`, `INSERT ALL`, `ALTER ... RENAME`, `CLONE`, `LIKE`, CTE,
+`SELECT INTO`, `COPY`, `LOAD`, `INSERT ALL`, `ALTER ... RENAME`, `RENAME TABLE`,
+`EXCHANGE TABLES` и `ON CLUSTER` из ClickHouse, `CLONE`, `LIKE`, CTE,
 подзапросы, временные таблицы, `GO` и `UPDATE alias FROM` из T-SQL. Диалекты:
 PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, BigQuery, Redshift, ClickHouse,
 Hive / Spark SQL, Teradata, Greenplum и другие с похожим синтаксисом.
@@ -168,6 +178,11 @@ dag2drawio не запускает код. Задачи, которые стро
 
 ## Схема
 
+* Страница «Потоки данных» (DAG два или больше): каждый DAG — один блок с описанием,
+  расписанием и числом задач; таблицы собраны по схемам, справочники (только чтение) —
+  в отдельном контейнере.
+* Технические копии таблицы (`_tmp`, `_tmp_local`, `_local`, `_new`, `_old`, `_bak`...)
+  показываются как сама таблица; их имена — в подсказке.
 * Каждый DAG — контейнер. Группы задач — вложенные контейнеры.
 * Цвет показывает вид задачи: сенсор, SQL, Python, Bash, контейнер, триггер, mapped.
 * Таблицы раскрашены по роли: источник (только читается), промежуточная, итоговая (только пишется).

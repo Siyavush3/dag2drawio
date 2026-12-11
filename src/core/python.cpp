@@ -6,6 +6,7 @@
 #include "python.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -16,6 +17,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "sql.hpp"
 #include "util.hpp"
 
 namespace d2d {
@@ -276,6 +278,7 @@ struct Stmt {
     std::string name, op;
     std::vector<EP> decorators;
     std::vector<std::string> params;
+    std::string varArgs, varKw;  // names of *args and **kwargs
     std::vector<std::pair<EP, EP>> withItems;
     std::vector<SP> body;
 };
@@ -309,6 +312,17 @@ public:
         std::vector<SP> out;
         parseStatements(out, false);
         return out;
+    }
+
+    // One expression, as inside an f-string. Returns nullptr if it cannot be parsed.
+    EP parseExpression() {
+        try {
+            while (peek().t == Tk::Newline || peek().t == Tk::Indent) next();
+            EP e = parseTestListStar();
+            return e;
+        } catch (const ParseError&) {
+            return nullptr;
+        }
     }
 
     int errors = 0;
@@ -536,6 +550,7 @@ private:
         expectOp("(");
         int depth = 1;
         bool expectParam = true;
+        int stars = 0;
         while (depth > 0) {
             const Token& x = next();
             if (x.t == Tk::End) throw ParseError{};
@@ -547,13 +562,16 @@ private:
                     --depth;
                 } else if (depth == 1 && x.v == ",") {
                     expectParam = true;
+                    stars = 0;
                 } else if (depth == 1 && (x.v == "*" || x.v == "**" || x.v == "/")) {
-                    // keep expecting a name
+                    stars = x.v == "*" ? 1 : x.v == "**" ? 2 : 0;
                 } else {
                     expectParam = false;
                 }
             } else if (x.t == Tk::Name && depth == 1 && expectParam) {
-                s->params.push_back(x.v);
+                if (stars == 1) s->varArgs = x.v;
+                else if (stars == 2) s->varKw = x.v;
+                else s->params.push_back(x.v);
                 expectParam = false;
             } else {
                 expectParam = false;
@@ -933,12 +951,22 @@ private:
                 next();
                 auto sub = mk(EK::Subscript, line);
                 sub->a = e;
+                EP first;
+                if (!isOp(":")) first = parseTest();
                 if (isOp(":")) {
-                    skipUntilClose();
+                    // Slice: a[start:stop:step]; the step is ignored.
+                    next();
+                    sub->s = "slice";
+                    sub->b = first;
+                    if (!isOp("]") && !isOp(":")) sub->c = parseTest();
+                    if (isOp(":")) {
+                        next();
+                        if (!isOp("]")) parseTest();
+                    }
                 } else {
-                    sub->b = parseTest();
-                    if (!isOp("]")) skipUntilClose();
+                    sub->b = first;
                 }
+                if (!isOp("]")) skipUntilClose();
                 expectOp("]");
                 e = sub;
             } else if (isOp(".")) {
@@ -1160,7 +1188,7 @@ private:
 struct FuncInfo;
 
 struct Value {
-    enum K { Unknown, None, Str, Num, Tasks, List, Dict, Dag, TaskFunc, GroupFunc, DagFunc, Func, Partial, Dataset };
+    enum K { Unknown, None, Str, Num, Tasks, List, Dict, Dag, TaskFunc, GroupFunc, DagFunc, Func, Partial, Dataset, File };
     K k = Unknown;
     std::string s;              // string, number, dataset uri, operator class (Partial)
     std::vector<PyRef> refs;    // tasks and task groups
@@ -1240,12 +1268,75 @@ std::string taskVariant(const std::string& op) {
     return "default";
 }
 
+// ---- paths (os.path and pathlib on plain strings, '/' separators) ----
+std::string normPath(const std::string& p) {
+    std::string s = p;
+    for (auto& c : s) {
+        if (c == '\\') c = '/';
+    }
+    bool abs = !s.empty() && s[0] == '/';
+    std::string drive;
+    if (s.size() >= 2 && s[1] == ':') {
+        drive = s.substr(0, 2);
+        s = s.substr(2);
+        abs = !s.empty() && s[0] == '/';
+    }
+    std::vector<std::string> out;
+    for (auto& part : split(s, '/')) {
+        if (part.empty() || part == ".") continue;
+        if (part == ".." && !out.empty() && out.back() != "..") {
+            out.pop_back();
+            continue;
+        }
+        out.push_back(part);
+    }
+    std::string r = drive + (abs ? "/" : "") + join(out, "/");
+    return r.empty() ? std::string(".") : r;
+}
+
+std::string pathJoin(const std::vector<std::string>& parts) {
+    std::string r;
+    for (auto& p : parts) {
+        if (p.empty()) continue;
+        bool absolute = p[0] == '/' || p[0] == '\\' || (p.size() >= 2 && p[1] == ':');
+        if (absolute || r.empty()) r = p;
+        else r += (r.back() == '/' || r.back() == '\\' ? "" : "/") + p;
+    }
+    return normPath(r);
+}
+
+std::string pathBase(const std::string& p) {
+    std::string n = normPath(p);
+    size_t s = n.rfind('/');
+    return s == std::string::npos ? n : n.substr(s + 1);
+}
+
+std::string pathDir(const std::string& p) {
+    std::string n = normPath(p);
+    size_t s = n.rfind('/');
+    if (s == std::string::npos) return std::string();
+    return s == 0 ? std::string("/") : n.substr(0, s);
+}
+
+std::string pathSuffix(const std::string& p) {
+    std::string b = pathBase(p);
+    size_t d = b.rfind('.');
+    return d == std::string::npos || d == 0 ? std::string() : b.substr(d);
+}
+
+std::string pathStem(const std::string& p) {
+    std::string b = pathBase(p);
+    return b.substr(0, b.size() - pathSuffix(p).size());
+}
+
 class Interp {
 public:
-    Interp(std::string stem) : stem_(std::move(stem)) { scopes_.emplace_back(); }
+    Interp(std::string stem, const PyOptions& opt) : stem_(std::move(stem)), opt_(opt) { scopes_.emplace_back(); }
 
     PyAnalysis run(const std::vector<SP>& module) {
+        if (!opt_.path.empty()) bindName("__file__", Value::str(opt_.path));
         exec(module);
+        runProbes();
         finish();
         return std::move(res_);
     }
@@ -1253,7 +1344,12 @@ public:
 private:
     PyAnalysis res_;
     std::string stem_;
+    const PyOptions& opt_;
     std::vector<std::unordered_map<std::string, Value>> scopes_;
+    // While the code a task runs is followed, findings go to this task.
+    bool probing_ = false;
+    PyRef probe_;
+    long probeBudget_ = 3000000;  // for all probes of the file together
     struct Ctx {
         int dag;
         std::string group;
@@ -1571,6 +1667,12 @@ private:
     void execFor(const Stmt& s) {
         Value it = eval(s.value);
         EP target = s.targets.empty() ? nullptr : s.targets[0];
+        if (it.k == Value::Dict) {  // for key in some_dict
+            Value keys;
+            keys.k = Value::List;
+            for (auto& k : it.keys) keys.items.push_back(Value::str(k));
+            it = keys;
+        }
         if (it.k == Value::List && !it.items.empty()) {
             size_t n = std::min<size_t>(it.items.size(), 200);
             for (size_t i = 0; i < n && budget_ > 0; ++i) {
@@ -1709,6 +1811,7 @@ private:
             Kwargs kw;
             Value t = createTask(name, deco.op, kw, {}, false, s.line, false);
             ctx_.pop_back();
+            probeTask(t, *fi, {}, {});
             for (auto& p : s.params) {
                 if (p == "context" || p == "self" || p == "config" || p == "cls") continue;
                 res_.assetDeps.emplace_back(t.refs[0], p);
@@ -1741,6 +1844,22 @@ private:
             if (auto* k = kwGet(kw, params[i])) v = *k;
             bindName(params[i], v);
         }
+        if (!fi.def->varArgs.empty()) {
+            Value rest;
+            rest.k = Value::List;
+            for (size_t i = params.size(); i < args.size(); ++i) rest.items.push_back(args[i]);
+            bindName(fi.def->varArgs, rest);
+        }
+        if (!fi.def->varKw.empty()) {
+            Value extra;
+            extra.k = Value::Dict;
+            for (auto& p : kw) {
+                if (std::find(params.begin(), params.end(), p.first) != params.end()) continue;
+                extra.keys.push_back(p.first);
+                extra.items.push_back(p.second);
+            }
+            bindName(fi.def->varKw, extra);
+        }
         returns_.emplace_back();
         exec(fi.def->body);
         Value r = returns_.back();
@@ -1751,6 +1870,25 @@ private:
     }
 
     // ---- expressions ----
+    // Text of a value inside an f-string or str.format(); false if it is not known.
+    static bool valueText(const Value& v, std::string& out) {
+        if (v.k == Value::Str || v.k == Value::Num) {
+            out = v.s;
+            return true;
+        }
+        return false;
+    }
+
+    // Evaluates the text of one f-string field, such as "dag.dag_id" or "basename(__file__)[:-3]".
+    bool evalFieldText(const std::string& expr, std::string& out) {
+        if (expr.empty()) return false;
+        std::vector<Token> toks = tokenize(expr);
+        Parser p(toks);
+        EP e = p.parseExpression();
+        if (!e) return false;
+        return valueText(eval(e), out);
+    }
+
     std::string fstring(const std::string& s) {
         std::string out;
         for (size_t i = 0; i < s.size(); ++i) {
@@ -1768,20 +1906,90 @@ private:
                 out += s[i];
                 continue;
             }
-            size_t e = s.find('}', i);
-            if (e == std::string::npos) {
+            // Find the end of the field and where the expression ends (before !conv or :spec),
+            // skipping brackets and quotes inside the expression.
+            int depth = 0;
+            char quote = 0;
+            size_t exprEnd = std::string::npos, e = i + 1;
+            for (; e < s.size(); ++e) {
+                char c = s[e];
+                if (quote) {
+                    if (c == quote) quote = 0;
+                    continue;
+                }
+                if (c == '\'' || c == '"') quote = c;
+                else if (c == '(' || c == '[' || c == '{') ++depth;
+                else if (c == ')' || c == ']') --depth;
+                else if (c == '}') {
+                    if (depth == 0) break;
+                    --depth;
+                } else if (depth == 0 && exprEnd == std::string::npos &&
+                           ((c == '!' && e + 1 < s.size() && s[e + 1] != '=') || c == ':')) {
+                    exprEnd = e;
+                }
+            }
+            if (e >= s.size()) {
                 out += s.substr(i);
                 break;
             }
-            std::string expr = trim(s.substr(i + 1, e - i - 1));
-            size_t cut = expr.find_first_of("!:=");
-            std::string name = trim(expr.substr(0, cut));
-            std::string replacement = "{" + expr + "}";
-            if (!name.empty()) {
-                Value v = evalDottedName(name);
-                if (v.k == Value::Str || v.k == Value::Num) replacement = v.s;
+            std::string field = s.substr(i + 1, e - i - 1);
+            std::string expr = trim(field.substr(0, exprEnd == std::string::npos ? std::string::npos : exprEnd - i - 1));
+            if (endsWith(expr, "=")) expr = trim(expr.substr(0, expr.size() - 1));  // f"{x=}"
+            std::string text;
+            if (evalFieldText(expr, text)) out += text;
+            else out += isDottedName(expr) ? "{" + expr + "}" : std::string("{...}");
+            i = e;
+        }
+        return out;
+    }
+
+    static bool isDottedName(const std::string& s) {
+        if (s.empty()) return false;
+        for (char c : s) {
+            if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.' || static_cast<unsigned char>(c) >= 0x80))
+                return false;
+        }
+        return !std::isdigit(static_cast<unsigned char>(s[0]));
+    }
+
+    // str.format(): "{}", "{0}", "{name}" with known values; other fields stay as they are.
+    static std::string formatText(const std::string& f, const std::vector<Value>& pos, const Kwargs& kw) {
+        std::string out;
+        size_t auto_ = 0;
+        for (size_t i = 0; i < f.size(); ++i) {
+            if (f[i] == '{' && i + 1 < f.size() && f[i + 1] == '{') {
+                out += '{';
+                ++i;
+                continue;
             }
-            out += replacement;
+            if (f[i] == '}' && i + 1 < f.size() && f[i + 1] == '}') {
+                out += '}';
+                ++i;
+                continue;
+            }
+            if (f[i] != '{') {
+                out += f[i];
+                continue;
+            }
+            size_t e = f.find('}', i);
+            if (e == std::string::npos) {
+                out += f.substr(i);
+                break;
+            }
+            std::string field = f.substr(i + 1, e - i - 1);
+            std::string name = field.substr(0, field.find_first_of("!:"));
+            const Value* v = nullptr;
+            if (name.empty()) {
+                if (auto_ < pos.size()) v = &pos[auto_];
+                ++auto_;
+            } else if (std::isdigit(static_cast<unsigned char>(name[0]))) {
+                size_t n = std::strtoul(name.c_str(), nullptr, 10);
+                if (n < pos.size()) v = &pos[n];
+            } else {
+                v = kwGet(kw, name);
+            }
+            std::string text;
+            out += v && valueText(*v, text) ? text : "{" + field + "}";
             i = e;
         }
         return out;
@@ -1903,7 +2111,14 @@ private:
                 return v;
             }
             case EK::BinOp: return evalBinOp(*e);
-            case EK::UnOp: eval(e->a); return Value{};
+            case EK::UnOp: {
+                Value v = eval(e->a);
+                if (e->s == "-" && v.k == Value::Num && !v.s.empty()) {
+                    v.s = v.s[0] == '-' ? v.s.substr(1) : "-" + v.s;
+                    return v;
+                }
+                return Value{};
+            }
             case EK::BoolOp: {
                 Value last;
                 for (auto& it : e->items) {
@@ -1927,6 +2142,17 @@ private:
             case EK::Attr: {
                 Value base = eval(e->a);
                 if (base.k == Value::Tasks && (e->s == "output" || e->s == "outputs")) return base;
+                if (base.k == Value::Dag && base.dag >= 0) {
+                    const PyDag& d = res_.dags[static_cast<size_t>(base.dag)];
+                    if (e->s == "dag_id") return Value::str(d.id);
+                    if (e->s == "description" && !d.description.empty()) return Value::str(d.description);
+                }
+                if (base.k == Value::Str) {  // pathlib.Path attributes on a path string
+                    if (e->s == "name") return Value::str(pathBase(base.s));
+                    if (e->s == "stem") return Value::str(pathStem(base.s));
+                    if (e->s == "suffix") return Value::str(pathSuffix(base.s));
+                    if (e->s == "parent") return Value::str(pathDir(base.s));
+                }
                 if (base.k == Value::Dict) {
                     auto it = std::find(base.keys.begin(), base.keys.end(), e->s);
                     if (it != base.keys.end()) return base.items[static_cast<size_t>(it - base.keys.begin())];
@@ -1937,7 +2163,14 @@ private:
             }
             case EK::Subscript: {
                 Value base = eval(e->a);
+                if (e->s == "slice") return slice(base, e->b, e->c);
                 Value idx = eval(e->b);
+                if (base.k == Value::Str && idx.k == Value::Num) {
+                    long n = std::strtol(idx.s.c_str(), nullptr, 10);
+                    if (n < 0) n += static_cast<long>(base.s.size());
+                    if (n >= 0 && static_cast<size_t>(n) < base.s.size()) return Value::str(base.s.substr(static_cast<size_t>(n), 1));
+                    return Value{};
+                }
                 if (base.k == Value::List && idx.k == Value::Num) {
                     long n = std::strtol(idx.s.c_str(), nullptr, 10);
                     if (n < 0) n += static_cast<long>(base.items.size());
@@ -1963,6 +2196,36 @@ private:
         return Value{};
     }
 
+    // s[a:b] for strings and lists.
+    Value slice(const Value& base, const EP& from, const EP& to) {
+        if (base.k != Value::Str && base.k != Value::List) return Value{};
+        const long n = static_cast<long>(base.k == Value::Str ? base.s.size() : base.items.size());
+        auto bound = [&](const EP& x, long def, long& out) {
+            if (!x) {
+                out = def;
+                return true;
+            }
+            Value v = eval(x);
+            if (v.k == Value::None) {
+                out = def;
+                return true;
+            }
+            if (v.k != Value::Num) return false;
+            long b = std::strtol(v.s.c_str(), nullptr, 10);
+            if (b < 0) b += n;
+            out = std::clamp(b, 0L, n);
+            return true;
+        };
+        long a = 0, b = n;
+        if (!bound(from, 0, a) || !bound(to, n, b)) return Value{};
+        if (b < a) b = a;
+        if (base.k == Value::Str) return Value::str(base.s.substr(static_cast<size_t>(a), static_cast<size_t>(b - a)));
+        Value out;
+        out.k = Value::List;
+        out.items.assign(base.items.begin() + a, base.items.begin() + b);
+        return out;
+    }
+
     Value evalBinOp(const Expr& e) {
         Value l = eval(e.a);
         Value r = eval(e.b);
@@ -1984,6 +2247,7 @@ private:
             }
         }
         if (e.s == "%" && l.k == Value::Str) return percentFormat(l, r);
+        if (e.s == "/" && l.k == Value::Str && r.k == Value::Str) return Value::str(pathJoin({l.s, r.s}));  // Path / "x"
         if (e.s == "|" && l.k == Value::Dict && r.k == Value::Dict) {
             Value v = l;
             v.keys.insert(v.keys.end(), r.keys.begin(), r.keys.end());
@@ -2091,7 +2355,9 @@ private:
         for (auto& p : kw) all.push_back(p);
         // TaskFlow arguments are data dependencies; dag/task_group come from the decorator.
         std::vector<Value> upstream = pos;
-        return createTask(fi.taskId, fi.op, all, upstream, mapped || fi.mapped, line, true);
+        Value t = createTask(fi.taskId, fi.op, all, upstream, mapped || fi.mapped, line, true);
+        probeTask(t, fi, pos, kw);
+        return t;
     }
 
     Value evalCall(const Expr& e) {
@@ -2156,15 +2422,15 @@ private:
                 }
                 return Value{};
             }
-            if (m == "format" || m == "replace" || m == "strip" || m == "lower" || m == "upper" || m == "join") {
+            if (stringMethods().count(m)) {
                 Value obj = eval(func->a);
                 std::vector<Value> pos;
                 Kwargs kw;
                 evalArgs(e.args, pos, kw);
-                if (obj.k == Value::Str && m == "lower") return Value::str(toLower(obj.s));
-                if (obj.k == Value::Str && m == "upper") return Value::str(toUpper(obj.s));
-                if (obj.k == Value::Str && m == "strip") return Value::str(trim(obj.s));
-                if (obj.k == Value::Str) return obj;
+                bool handled = false;
+                Value r = callMethod(obj, m, dotted(func->a), pos, kw, handled);
+                if (handled) return r;
+                noteCall(dn, pos, kw);
                 return Value{};
             }
             if (m == "override" || m == "partial" || m == "expand" || m == "expand_kwargs" || m == "map" ||
@@ -2173,6 +2439,7 @@ private:
                 std::vector<Value> pos;
                 Kwargs kw;
                 evalArgs(e.args, pos, kw);
+                if (probing_ && (base.k == Value::TaskFunc || base.k == Value::GroupFunc)) return Value{};
                 if (base.k == Value::TaskFunc || base.k == Value::GroupFunc) {
                     if (m == "submit") return callTaskFunc(*base.fn, pos, kw, false, line);
                     if (m == "expand" || m == "expand_kwargs" || m == "map") {
@@ -2227,13 +2494,16 @@ private:
 
         if (callee.k == Value::GroupFunc) {
             evalArgs(e.args, pos, kw);
+            if (probing_) return Value{};
             return callGroupFunc(*callee.fn, pos, kw, line);
         }
 
         evalArgs(e.args, pos, kw);
 
         switch (callee.k) {
-            case Value::TaskFunc: return callTaskFunc(*callee.fn, pos, kw, false, line);
+            case Value::TaskFunc:
+                if (probing_) return Value{};
+                return callTaskFunc(*callee.fn, pos, kw, false, line);
             case Value::DagFunc: {
                 Value v;
                 v.k = Value::Dag;
@@ -2243,6 +2513,15 @@ private:
             case Value::Func: return callFunction(*callee.fn, pos, kw);
             default: break;
         }
+        noteCall(dn, pos, kw);
+        {
+            bool handled = false;
+            Value r = callBuiltin(last, dn, pos, kw, handled);
+            if (handled) return r;
+        }
+        if (probing_ && (last == "DAG" || last == "Flow" || last == "TaskGroup" || last == "chain" ||
+                         last == "chain_linear" || last == "cross_downstream" || kwGet(kw, "task_id")))
+            return Value{};
 
         if (last == "chain" || last == "chain_linear") {
             chain(pos, last == "chain_linear");
@@ -2345,7 +2624,425 @@ private:
                 if (id == "{}") id = "{task_id}";
             }
             std::string op = last.empty() ? std::string("Operator") : last;
-            return createTask(id, op, kw, pos, false, line, false);
+            Value t = createTask(id, op, kw, pos, false, line, false);
+            noteOperator(t, op, kw);
+            if (const Value* pc = kwGet(kw, "python_callable")) {
+                if (pc->k == Value::Func && pc->fn) {
+                    std::vector<Value> args;
+                    Kwargs kwargs;
+                    if (const Value* a = kwGet(kw, "op_args")) {
+                        if (a->k == Value::List) args = a->items;
+                    }
+                    if (const Value* k = kwGet(kw, "op_kwargs")) {
+                        if (k->k == Value::Dict) {
+                            for (size_t i = 0; i < k->keys.size(); ++i) kwargs.emplace_back(k->keys[i], k->items[i]);
+                        }
+                    }
+                    probeTask(t, *pc->fn, args, kwargs);
+                }
+            }
+            return t;
+        }
+        return Value{};
+    }
+
+    // ---- following the code a task runs ----
+    struct Probe {
+        PyRef task;
+        std::shared_ptr<FuncInfo> fn;
+        std::vector<Value> args;
+        Kwargs kw;
+        std::vector<std::unordered_map<std::string, Value>> closure;  // enclosing function scopes
+    };
+    std::vector<Probe> probes_;
+
+    // Remembers to follow `fi` for the task `t` once the whole module is read,
+    // so that functions defined below the DAG are known too.
+    void probeTask(const Value& t, const FuncInfo& fi, const std::vector<Value>& args, const Kwargs& kw) {
+        if (probing_ || !fi.def || t.k != Value::Tasks || t.refs.size() != 1 || probes_.size() >= 400) return;
+        Probe p;
+        p.task = t.refs[0];
+        p.fn = std::make_shared<FuncInfo>(fi);
+        p.args = args;
+        p.kw = kw;
+        if (scopes_.size() > 1) p.closure.assign(scopes_.begin() + 1, scopes_.end());
+        probes_.push_back(std::move(p));
+    }
+
+    void runProbes() {
+        std::set<std::pair<const Stmt*, PyRef>> done;
+        for (auto& p : probes_) {
+            if (probeBudget_ <= 0) break;
+            if (!done.insert({p.fn->def.get(), p.task}).second) continue;
+            auto saved = scopes_;
+            auto savedCtx = ctx_;
+            ctx_.clear();
+            for (auto& c : p.closure) scopes_.push_back(c);
+            probing_ = true;
+            probe_ = p.task;
+            budget_ = std::min(probeBudget_, 300000L);
+            long before = budget_;
+            callFunction(*p.fn, p.args, p.kw);
+            probeBudget_ -= before - std::max(budget_, 0L);
+            probing_ = false;
+            scopes_ = std::move(saved);
+            ctx_ = std::move(savedCtx);
+        }
+        probes_.clear();
+    }
+
+    PyTask* probeTarget() {
+        if (!probing_ || probe_.dag < 0 || static_cast<size_t>(probe_.dag) >= res_.dags.size()) return nullptr;
+        auto it = taskIdx_.find({probe_.dag, probe_.id});
+        if (it == taskIdx_.end()) return nullptr;
+        return &res_.dags[static_cast<size_t>(probe_.dag)].tasks[it->second];
+    }
+
+    static void addOnce(std::vector<std::string>& v, const std::string& s) {
+        if (!s.empty() && std::find(v.begin(), v.end(), s) == v.end()) v.push_back(s);
+    }
+
+    static bool hasWord(const std::string& lowerName, std::initializer_list<const char*> words) {
+        for (auto* w : words) {
+            if (lowerName.find(w) != std::string::npos) return true;
+        }
+        return false;
+    }
+
+    // Direction of a call that moves data: 1 reads, 2 writes, 0 unknown.
+    static int callDirection(const std::string& lowerName) {
+        if (hasWord(lowerName, {"from_", "read", "load_from", "download", "consume", "subscribe", "fetch", "get_object",
+                                "poll", "receive", "scan", "list_keys", "list_objects"}))
+            return 1;
+        if (hasWord(lowerName, {"to_", "write", "upload", "produce", "publish", "send", "put_object", "dump", "save",
+                                "load_file", "load_string", "load_bytes"}))
+            return 2;
+        return 0;
+    }
+
+    // Called for every call whose target is not a known function. While a task's code is
+    // followed, SQL text passed to the call becomes the task's SQL, and Kafka topics and S3
+    // become the task's reads and writes.
+    void noteCall(const std::string& name, const std::vector<Value>& pos, const Kwargs& kw) {
+        PyTask* t = probeTarget();
+        if (!t) return;
+        std::vector<std::string> strs;
+        for (auto& v : pos) collectStrings(v, strs);
+        for (auto& p : kw) collectStrings(p.second, strs);
+        for (auto& s : strs) {
+            if (startsLikeSql(s)) addOnce(t->codeSql, s);
+        }
+        noteIo(*t, name, pos, kw);
+    }
+
+    void noteIo(PyTask& t, const std::string& name, const std::vector<Value>& pos, const Kwargs& kw) {
+        const std::string low = toLower(name);
+        const int dir = callDirection(lastPart(low));
+        auto add = [&](int d, const std::string& what) {
+            std::vector<std::string>& list = d == 2 ? t.writes : t.reads;
+            if (what == "kafka") {
+                // A bare "kafka" only when no topic of it is known.
+                for (auto& x : list) {
+                    if (startsWith(x, "kafka:")) return;
+                }
+            } else if (startsWith(what, "kafka:")) {
+                list.erase(std::remove(list.begin(), list.end(), std::string("kafka")), list.end());
+            }
+            addOnce(list, what);
+        };
+        // KafkaProducer(...), S3Hook(...): creating a client moves no data yet.
+        const std::string lastName = lastPart(name);
+        const bool constructor = !lastName.empty() && std::isupper(static_cast<unsigned char>(lastName[0])) &&
+                                 lastName.find("Operator") == std::string::npos;
+        // Kafka topics
+        std::vector<std::string> topics;
+        for (const char* k : {"topic", "topics", "kafka_topic", "kafka_topics", "topic_name"}) {
+            if (const Value* v = kwGet(kw, k)) collectStrings(*v, topics);
+        }
+        bool kafka = low.find("kafka") != std::string::npos || low.find("consumer") != std::string::npos ||
+                     low.find("producer") != std::string::npos;
+        if (topics.empty() && kafka && !pos.empty() && (pos[0].k == Value::Str || pos[0].k == Value::List)) {
+            std::string first = pos[0].k == Value::Str ? pos[0].s : std::string();
+            if (pos[0].k == Value::List) collectStrings(pos[0], topics);
+            else if (first.find_first_of(" /\n") == std::string::npos) topics.push_back(first);
+        }
+        if (!topics.empty() || kafka) {
+            int d = dir;
+            if (low.find("producer") != std::string::npos || low.find("produce") != std::string::npos) d = 2;
+            if (low.find("consumer") != std::string::npos || low.find("consume") != std::string::npos) d = 1;
+            if (d == 0 && !topics.empty()) d = 1;
+            if (d != 0 && !(constructor && topics.empty())) {
+                if (topics.empty()) add(d, "kafka");
+                for (auto& tp : topics) add(d, "kafka:" + tp);
+            }
+        }
+        // S3 and object stores
+        bool s3 = false;
+        std::string uri;
+        std::vector<std::string> strs;
+        for (auto& v : pos) collectStrings(v, strs);
+        for (auto& p : kw) collectStrings(p.second, strs);
+        for (auto& s : strs) {
+            if (startsWith(s, "s3://") || startsWith(s, "s3a://") || startsWith(s, "s3n://")) {
+                s3 = true;
+                if (uri.empty()) uri = s;
+            }
+        }
+        const std::string lastLow = lastPart(low);
+        if (lastLow.find("s3") != std::string::npos || low.find("s3hook") != std::string::npos ||
+            low.find("boto") != std::string::npos || low.find("minio") != std::string::npos)
+            s3 = true;
+        if (s3 && dir != 0 && !(constructor && uri.empty())) add(dir, uri.empty() ? std::string("s3") : uri);
+    }
+
+    // Classic operators that move data between systems.
+    void noteOperator(const Value& tv, const std::string& op, const Kwargs& kw) {
+        if (tv.k != Value::Tasks || tv.refs.size() != 1) return;
+        auto it = taskIdx_.find({tv.refs[0].dag, tv.refs[0].id});
+        if (it == taskIdx_.end()) return;
+        PyTask& t = res_.dags[static_cast<size_t>(tv.refs[0].dag)].tasks[it->second];
+        // <Source>To<Target>Operator, e.g. S3ToRedshiftOperator, GCSToBigQueryOperator.
+        size_t to = std::string::npos;
+        for (size_t i = 1; i + 2 < op.size(); ++i) {
+            if (op[i] == 'T' && op[i + 1] == 'o' && std::isupper(static_cast<unsigned char>(op[i + 2])) &&
+                (std::isupper(static_cast<unsigned char>(op[i - 1])) || std::islower(static_cast<unsigned char>(op[i - 1])) ||
+                 std::isdigit(static_cast<unsigned char>(op[i - 1])))) {
+                to = i;
+                break;
+            }
+        }
+        if (to != std::string::npos) {
+            std::string from = toLower(op.substr(0, to));
+            std::string target = op.substr(to + 2);
+            for (const char* suf : {"Operator", "Transfer", "Sensor"}) {
+                if (endsWith(target, suf)) target = target.substr(0, target.size() - std::strlen(suf));
+            }
+            target = toLower(target);
+            auto store = [&](const std::string& sys) -> std::string {
+                if (sys == "s3") {
+                    std::string bucket = kwString(kw, {"s3_bucket", "bucket", "bucket_name", "dest_bucket"});
+                    return bucket.empty() ? std::string("s3") : "s3://" + bucket;
+                }
+                if (sys == "kafka") return "kafka";
+                return sys;
+            };
+            static const std::set<std::string> sqlStores = {"postgres", "mysql", "mssql", "oracle", "redshift",
+                                                            "snowflake", "bigquery", "clickhouse", "trino", "presto",
+                                                            "hive", "vertica", "teradata", "sql", "sqlite", "jdbc",
+                                                            "greenplum", "exasol", "databricks"};
+            if (!from.empty() && !sqlStores.count(from)) addOnce(t.reads, store(from));
+            if (!target.empty() && !sqlStores.count(target)) addOnce(t.writes, store(target));
+        }
+        std::string low = toLower(op);
+        noteIo(t, low.find("consume") != std::string::npos ? "kafka.consume"
+                  : low.find("produce") != std::string::npos ? "kafka.produce" : std::string(),
+               {}, kw);
+    }
+
+    // ---- methods and built-ins on strings, paths and files ----
+    static const std::unordered_set<std::string>& stringMethods() {
+        static const std::unordered_set<std::string> s = {
+            "format",    "replace",   "strip",     "lstrip",    "rstrip",      "lower",       "upper",
+            "title",     "capitalize", "casefold", "join",      "split",       "rsplit",      "removeprefix",
+            "removesuffix", "read",   "read_text", "joinpath",  "with_suffix", "with_name",   "resolve",
+            "absolute",  "encode",    "decode",    "basename",  "dirname",     "abspath",     "realpath",
+            "normpath",  "splitext",  "open",      "expanduser", "as_posix",   "relpath"};
+        return s;
+    }
+
+    bool readFile(const std::string& path, std::string& text) {
+        if (!opt_.readFile || path.empty() || path.find('{') != std::string::npos) return false;
+        return opt_.readFile(path, text);
+    }
+
+    // A file that the code reads becomes one of the task's files.
+    Value readPath(const std::string& path) {
+        if (PyTask* t = probeTarget()) {
+            if (!path.empty()) addOnce(t->usedFiles, path);
+        }
+        std::string text;
+        if (readFile(path, text)) return Value::str(text);
+        return Value{};
+    }
+
+    static std::vector<std::string> textArgs(const std::vector<Value>& pos, bool& allText) {
+        std::vector<std::string> out;
+        allText = true;
+        for (auto& v : pos) {
+            std::string t;
+            if (valueText(v, t)) out.push_back(t);
+            else allText = false;
+        }
+        return out;
+    }
+
+    // os.path.* functions and their bare imported names. Sets `handled` when `name` is one.
+    Value pathFunction(const std::string& name, const std::vector<Value>& pos, bool& handled) {
+        static const std::unordered_set<std::string> fns = {"join", "basename", "dirname", "abspath", "realpath",
+                                                            "normpath", "splitext", "expanduser", "relpath"};
+        if (!fns.count(name)) return Value{};
+        handled = true;
+        bool all = false;
+        std::vector<std::string> a = textArgs(pos, all);
+        if (!all || a.empty()) return Value{};
+        if (name == "join") return Value::str(pathJoin(a));
+        if (name == "basename") return Value::str(pathBase(a[0]));
+        if (name == "dirname") return Value::str(pathDir(a[0]));
+        if (name == "splitext") {
+            std::string ext = pathSuffix(a[0]);
+            Value out;
+            out.k = Value::List;
+            out.items.push_back(Value::str(a[0].substr(0, a[0].size() - ext.size())));
+            out.items.push_back(Value::str(ext));
+            return out;
+        }
+        if (name == "relpath") return Value::str(a[0]);
+        return Value::str(normPath(a[0]));
+    }
+
+    Value callMethod(const Value& obj, const std::string& m, const std::string& base, const std::vector<Value>& pos,
+                     const Kwargs& kw, bool& handled) {
+        handled = true;
+        if (base == "os.path" || base == "path" || base == "posixpath" || base == "ntpath") {
+            bool h = false;
+            Value r = pathFunction(m, pos, h);
+            if (h) return r;
+        }
+        if (obj.k == Value::File) {
+            if (m == "read") return readPath(obj.s);
+            handled = false;
+            return Value{};
+        }
+        if (obj.k != Value::Str) {
+            handled = false;
+            return Value{};
+        }
+        const std::string& s = obj.s;
+        auto arg = [&](size_t i, std::string& out) { return i < pos.size() && valueText(pos[i], out); };
+        std::string a, b;
+        if (m == "replace") {
+            if (arg(0, a) && arg(1, b) && !a.empty()) {
+                std::string r;
+                size_t i = 0;
+                for (size_t f; (f = s.find(a, i)) != std::string::npos; i = f + a.size()) r += s.substr(i, f - i) + b;
+                return Value::str(r + s.substr(i));
+            }
+            return obj;  // the replacement is not known: keep the placeholder
+        }
+        if (m == "format") return Value::str(formatText(s, pos, kw));
+        if (m == "join") {
+            if (pos.empty() || pos[0].k != Value::List) return Value{};
+            std::vector<std::string> parts;
+            for (auto& it : pos[0].items) {
+                std::string t;
+                if (!valueText(it, t)) return Value{};
+                parts.push_back(t);
+            }
+            return Value::str(join(parts, s));
+        }
+        if (m == "strip" || m == "lstrip" || m == "rstrip") {
+            std::string chars = " \t\r\n";
+            if (!pos.empty() && !arg(0, chars)) return Value{};
+            size_t from = 0, to = s.size();
+            if (m != "rstrip") from = s.find_first_not_of(chars);
+            if (from == std::string::npos) return Value::str("");
+            if (m != "lstrip") to = s.find_last_not_of(chars) + 1;
+            return Value::str(s.substr(from, to - from));
+        }
+        if (m == "lower" || m == "casefold") return Value::str(toLower(s));
+        if (m == "upper") return Value::str(toUpper(s));
+        if (m == "title" || m == "capitalize" || m == "encode" || m == "decode" || m == "resolve" || m == "absolute" ||
+            m == "expanduser" || m == "as_posix")
+            return obj;
+        if (m == "split" || m == "rsplit") {
+            std::vector<std::string> parts;
+            if (pos.empty() || pos[0].k == Value::None) {
+                std::string cur;
+                for (char c : s) {
+                    if (std::isspace(static_cast<unsigned char>(c))) {
+                        if (!cur.empty()) parts.push_back(cur);
+                        cur.clear();
+                    } else {
+                        cur += c;
+                    }
+                }
+                if (!cur.empty()) parts.push_back(cur);
+            } else if (arg(0, a) && !a.empty()) {
+                long maxSplit = -1;
+                if (pos.size() > 1 && pos[1].k == Value::Num) maxSplit = std::strtol(pos[1].s.c_str(), nullptr, 10);
+                if (m == "rsplit" && maxSplit == 1) {
+                    size_t f = s.rfind(a);
+                    if (f == std::string::npos) parts.push_back(s);
+                    else parts = {s.substr(0, f), s.substr(f + a.size())};
+                } else {
+                    size_t i = 0;
+                    for (size_t f; (maxSplit < 0 || static_cast<long>(parts.size()) < maxSplit) &&
+                                   (f = s.find(a, i)) != std::string::npos;
+                         i = f + a.size())
+                        parts.push_back(s.substr(i, f - i));
+                    parts.push_back(s.substr(i));
+                }
+            } else {
+                return Value{};
+            }
+            Value out;
+            out.k = Value::List;
+            for (auto& p : parts) out.items.push_back(Value::str(p));
+            return out;
+        }
+        if (m == "removeprefix") return arg(0, a) && startsWith(s, a) ? Value::str(s.substr(a.size())) : obj;
+        if (m == "removesuffix") return arg(0, a) && endsWith(s, a) ? Value::str(s.substr(0, s.size() - a.size())) : obj;
+        // pathlib.Path methods on a path string
+        if (m == "read_text") return readPath(s);
+        if (m == "open") {
+            Value f;
+            f.k = Value::File;
+            f.s = s;
+            return f;
+        }
+        if (m == "joinpath") {
+            bool all = false;
+            std::vector<std::string> parts = textArgs(pos, all);
+            if (!all) return Value{};
+            parts.insert(parts.begin(), s);
+            return Value::str(pathJoin(parts));
+        }
+        if (m == "with_suffix" && arg(0, a)) return Value::str(s.substr(0, s.size() - pathSuffix(s).size()) + a);
+        if (m == "with_name" && arg(0, a)) {
+            std::string dir = pathDir(s);
+            return Value::str(dir.empty() ? a : dir + "/" + a);
+        }
+        handled = false;
+        return Value{};
+    }
+
+    // Built-in functions: open(), Path(), os.path functions imported by name.
+    Value callBuiltin(const std::string& last, const std::string& dn, const std::vector<Value>& pos, const Kwargs& kw,
+                      bool& handled) {
+        handled = false;
+        if (dn == last) {  // a bare name, e.g. from os.path import basename
+            Value r = pathFunction(last, pos, handled);
+            if (handled) return r;
+        }
+        if (last == "open" && (dn == "open" || dn == "io.open" || dn == "codecs.open")) {
+            handled = true;
+            Value f;
+            f.k = Value::File;
+            std::string p;
+            if (!pos.empty() && valueText(pos[0], p)) f.s = p;
+            else if (const Value* v = kwGet(kw, "file")) valueText(*v, f.s);
+            return f;
+        }
+        if (last == "Path" || last == "PurePath" || last == "PosixPath" || last == "WindowsPath") {
+            handled = true;
+            bool all = false;
+            std::vector<std::string> parts = textArgs(pos, all);
+            if (!all) return Value{};
+            return Value::str(parts.empty() ? std::string(".") : pathJoin(parts));
+        }
+        if (dn == "os.getcwd" || dn == "Path.cwd") {
+            handled = true;
+            return Value{};
         }
         return Value{};
     }
@@ -2431,11 +3128,11 @@ private:
 
 }  // namespace
 
-PyAnalysis analyzePython(const std::string& source, const std::string& fileStem) {
+PyAnalysis analyzePython(const std::string& source, const std::string& fileStem, const PyOptions& options) {
     std::vector<Token> toks = tokenize(source);
     Parser parser(toks);
     std::vector<SP> module = parser.parseModule();
-    Interp interp(fileStem);
+    Interp interp(fileStem, options);
     PyAnalysis res = interp.run(module);
     res.parseErrors = parser.errors;
     return res;

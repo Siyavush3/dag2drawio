@@ -45,10 +45,14 @@ What to document:
   -x, --exclude PATTERN    skip files whose path matches (substring or * ? glob),
                            can be repeated
       --no-queries         do not show SELECT statements that write nothing
+      --keep-temp-tables   show technical copies (x_tmp, x_tmp_local, x_local ...)
+                           as separate tables. By default they are shown as x
 
 Diagram:
   -d, --direction DIR      LR (left to right, default) or TB (top to bottom)
       --split              one page per DAG (default: all DAGs on one page)
+      --no-flow            no "Data flow" page (each DAG as one block between
+                           the tables, Kafka topics and S3 it reads and writes)
       --group-sql MODE     group tables by schema (default), file or none
       --edge-labels        show statement types (INSERT, MERGE...) on SQL edges
       --no-legend          do not add a legend
@@ -154,6 +158,10 @@ int main(int argc, char** argv) {
             opt.queries = false;
         } else if (a == "--split") {
             opt.split = true;
+        } else if (a == "--no-flow") {
+            opt.flow = false;
+        } else if (a == "--keep-temp-tables") {
+            opt.mergeTechTables = false;
         } else if (a == "--edge-labels") {
             opt.edgeLabels = true;
         } else if (a == "--no-legend") {

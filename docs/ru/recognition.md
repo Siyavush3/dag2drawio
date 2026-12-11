@@ -92,8 +92,20 @@ for name in ("contacts", "deals"):
     begin >> make_export(name) >> done
 ```
 
-Поддерживаются `range`, `enumerate`, `zip`, `dict.items()`, списки, кортежи, словари, f-строки,
-`str.format`, форматирование через `%` (`"load_%s" % name`), сложение строк, константы на уровне модуля.
+Поддерживаются `range`, `enumerate`, `zip`, `dict.items()`, цикл по ключам словаря, списки, кортежи,
+словари, f-строки с любыми выражениями (`f"{dag.dag_id}_load"`, `f"{name.upper()}"`), `str.format`,
+форматирование через `%` (`"load_%s" % name`), срезы (`name[:-3]`), методы строк (`replace`, `split`,
+`strip`, `join`, `lower`, `upper`), сложение строк, константы на уровне модуля.
+
+Работают и пути: `__file__`, `os.path.basename`, `dirname`, `join`, `splitext`, `pathlib.Path`
+(`.stem`, `.name`, `.parent`, `/`). Поэтому частый приём
+
+```python
+with DAG(dag_id=basename(__file__)[:-3]) as dag:
+    @task(task_id=f"{dag.dag_id}_load")
+```
+
+даёт настоящие имена DAG и задачи, а не `{dag.dag_id}_load`.
 
 ### Связи между DAG
 
@@ -126,6 +138,43 @@ with DAG("consumer", schedule=[orders]):
 4. в папках `template_searchpath` из параметров DAG.
 
 Если файл не найден, на схеме появится фигура «документ» с пометкой «file not found».
+
+### Код внутри задач
+
+Программа заходит в функцию задачи (`@task`, `python_callable=`, `@asset`) и во все функции,
+которые та вызывает в этом же файле. Код не запускается: он разбирается так же, как описание DAG,
+только задачи при этом не создаются.
+
+* **SQL в вызовах.** Строка, похожая на SQL-запрос, переданная в любой вызов
+  (`cursor.execute(...)`, `hook.run(...)`, `run_sql(conn, f"...")`), становится SQL этой задачи.
+  Имена таблиц подставляются из констант, циклов и f-строк. Строки журнала вроде
+  `"SELECT finished"` не считаются запросом.
+* **Файл SQL, открытый в коде.** `open(join(dirname(__file__), "sql", name + ".sql")).read()`
+  и `Path(...).read_text()` читают файл. Его запрос становится SQL задачи, а не отдельной фигурой
+  «запрос SELECT». Замены `.replace("$table", TABLE)` выполняются, если значения известны.
+* **Kafka.** Параметр `topic=` (`topics=`, `kafka_topic=`) в вызове задачи или функции
+  даёт топик. Направление видно из имени функции: `..._from_kafka`, `consume`, `read` — чтение;
+  `produce`, `send`, `to_kafka` — запись. `KafkaProducer(...).send("topic", ...)` тоже распознаётся.
+* **S3.** Вызовы с `s3` в имени (`load_from_s3`, `upload_to_s3`, `S3Hook`) и адреса `s3://...`.
+* **Операторы-переносы** вида `<Откуда>To<Куда>Operator` (`GCSToS3Operator`, `S3ToRedshiftOperator`).
+* **Имя DAG.** Если по коду не видно, куда DAG пишет или откуда читает, используется имя:
+  `KAFKA2S3_...`, `s3_to_ch_...`, `pg2gp_...`. Такие связи помечены «assumed from the DAG name».
+
+### Технические копии таблиц
+
+Загрузки часто пишут во временную копию и потом подменяют таблицу:
+
+```sql
+CREATE TABLE dw.sales_tmp_local ON CLUSTER main AS dw.sales_local ENGINE = ...;
+INSERT INTO dw.sales_tmp SELECT ...;
+EXCHANGE TABLES dw.sales_local AND dw.sales_tmp_local ON CLUSTER main;
+```
+
+На схеме такие копии (`_tmp`, `_tmp_local`, `_local`, `_temp`, `_new`, `_old`, `_bak`, `_backup`,
+`_swap`, `_shadow`, `_staging`, `_dist`) показываются как сама таблица `dw.sales`. Копия объединяется,
+если сама таблица есть на странице или у неё две и больше копий. Все имена видны в подсказке
+таблицы («also: ...»). Чтобы показать копии отдельно, снимите «Объединять x_tmp, x_local с таблицей x»
+(`--keep-temp-tables`).
 
 ## Prefect
 
@@ -184,7 +233,8 @@ def report(): ...                     # orders → report
 | `INSERT ALL INTO t1 INTO t2 SELECT ...` (Oracle) | обе таблицы |
 | `COPY INTO t FROM @stage`, `COPY t FROM 's3://...'`, `LOAD DATA` | файл или stage → `t` |
 | `COPY INTO @stage FROM t` | `t` → stage |
-| `ALTER TABLE a RENAME TO b` | `a → b` |
+| `ALTER TABLE a RENAME TO b`, `RENAME TABLE a TO b` | `a → b` |
+| `EXCHANGE TABLES a AND b` (ClickHouse) | `b → a` |
 | `CREATE TABLE t LIKE a`, `CLONE a` | `a → t` |
 | `SELECT ... FROM a` без записи | фигура «запрос SELECT» (можно отключить) |
 

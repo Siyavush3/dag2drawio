@@ -38,6 +38,8 @@ struct Options {
     bool edgeLabels = false;
     bool queries = true;          // show SELECT-only statements
     bool allPython = false;       // parse every .py file, not only pipeline code
+    bool flow = true;             // "Data flow" page: each DAG as one block between the data it reads and writes
+    bool mergeTechTables = true;  // show x_tmp, x_tmp_local, x_local ... as the table x
     std::vector<std::string> excludes;
 };
 

@@ -18,6 +18,7 @@ const char* kindName(NodeKind k) {
         case NodeKind::External: return "external";
         case NodeKind::Dataset: return "dataset";
         case NodeKind::Query: return "query";
+        case NodeKind::Pipeline: return "pipeline";
     }
     return "node";
 }

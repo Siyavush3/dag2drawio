@@ -80,6 +80,14 @@ std::string nodeStyle(const Node& n, double header) {
             if (n.variant == "dag") {
                 s << "shape=hexagon;perimeter=hexagonPerimeter2;whiteSpace=wrap;html=1;fixedSize=1;size=14;"
                      "fillColor=#F8CECC;strokeColor=#B85450;";
+            } else if (n.variant == "kafka") {
+                s << "shape=parallelogram;perimeter=parallelogramPerimeter;whiteSpace=wrap;html=1;fixedSize=1;size=12;"
+                     "fillColor=#E8DEF8;strokeColor=#7E57C2;";
+            } else if (n.variant == "s3") {
+                s << "shape=document;whiteSpace=wrap;html=1;boundedLbl=1;size=0.18;fillColor=#D5F0EC;"
+                     "strokeColor=#2D8C7A;";
+            } else if (n.variant == "system") {
+                s << "rounded=1;whiteSpace=wrap;html=1;arcSize=14;dashed=1;fillColor=#F5F5F5;strokeColor=#666666;";
             } else {
                 s << "shape=document;whiteSpace=wrap;html=1;boundedLbl=1;size=0.18;fillColor=#F5F5F5;"
                      "strokeColor=#666666;";
@@ -91,6 +99,10 @@ std::string nodeStyle(const Node& n, double header) {
             break;
         case NodeKind::Query:
             s << "shape=note;whiteSpace=wrap;html=1;backgroundOutline=1;size=12;fillColor=#FFFFFF;strokeColor=#999999;";
+            break;
+        case NodeKind::Pipeline:
+            s << "rounded=1;whiteSpace=wrap;html=1;arcSize=8;fillColor=#E6E6E6;strokeColor=#666666;strokeWidth=2;"
+                 "spacing=6;";
             break;
     }
     return s.str();
@@ -131,9 +143,15 @@ std::string legendLabel(const Node& n) {
             if (n.variant == "ephemeral") return "Ephemeral model";
             return "Intermediate table";
         case NodeKind::View: return "View";
-        case NodeKind::External: return n.variant == "dag" ? "External DAG" : "File / stage";
+        case NodeKind::External:
+            if (n.variant == "dag") return "External DAG";
+            if (n.variant == "kafka") return "Kafka topic";
+            if (n.variant == "s3") return "S3 / object storage";
+            if (n.variant == "system") return "External system";
+            return "File / stage";
         case NodeKind::Dataset: return "Dataset / asset";
         case NodeKind::Query: return "Query (SELECT)";
+        case NodeKind::Pipeline: return "DAG";
         default: return {};
     }
 }
@@ -152,9 +170,11 @@ const char* edgeLegend(EdgeKind k) {
 
 std::string labelHtml(const Node& n) {
     std::string html = htmlEscape(n.label);
-    if (isContainer(n.kind)) html = "<b>" + html + "</b>";
+    if (isContainer(n.kind) || n.kind == NodeKind::Pipeline) html = "<b>" + html + "</b>";
     if (!n.subtitle.empty()) {
-        html += "<br><font style=\"font-size: 10px;\" color=\"#555555\">" + htmlEscape(n.subtitle) + "</font>";
+        std::string sub = htmlEscape(n.subtitle);
+        for (size_t p; (p = sub.find('\n')) != std::string::npos;) sub.replace(p, 1, "<br>");
+        html += "<br><font style=\"font-size: 10px;\" color=\"#555555\">" + sub + "</font>";
     }
     return html;
 }
@@ -250,7 +270,7 @@ struct PageRender {
         for (auto& n : nodes) {
             if (n.kind == NodeKind::Task) ++tasks;
             if (n.kind == NodeKind::Table || n.kind == NodeKind::View) ++tables;
-            if (n.kind == NodeKind::Dag) ++dags;
+            if (n.kind == NodeKind::Dag || n.kind == NodeKind::Pipeline) ++dags;
         }
         std::vector<std::string> stats;
         if (dags) stats.push_back(std::to_string(dags) + (dags == 1 ? " DAG" : " DAGs"));
@@ -396,9 +416,13 @@ NodeLook nodeLook(const Node& n) {
         case NodeKind::View: return {"#E1D5E7", "#9673A6", "#E1D5E7", Shape::View, true};
         case NodeKind::External:
             if (n.variant == "dag") return {"#F8CECC", "#B85450", "#F8CECC", Shape::Hexagon, false};
+            if (n.variant == "kafka") return {"#E8DEF8", "#7E57C2", "#E8DEF8", Shape::Parallelogram, false};
+            if (n.variant == "s3") return {"#D5F0EC", "#2D8C7A", "#D5F0EC", Shape::Document, false};
+            if (n.variant == "system") return {"#F5F5F5", "#666666", "#F5F5F5", Shape::Rounded, true};
             return {"#F5F5F5", "#666666", "#F5F5F5", Shape::Document, false};
         case NodeKind::Dataset: return {"#FFF2CC", "#D6B656", "#FFF2CC", Shape::Parallelogram, false};
         case NodeKind::Query: return {"#FFFFFF", "#999999", "#FFFFFF", Shape::Note, false};
+        case NodeKind::Pipeline: return {"#E6E6E6", "#666666", "#E6E6E6", Shape::Rounded, false};
     }
     return {"#DAE8FC", "#6C8EBF", "#DAE8FC", Shape::Rounded, false};
 }
@@ -458,7 +482,11 @@ std::string renderMermaid(const std::vector<Graph>& pages, const RenderOptions& 
                     case NodeKind::Table: out << "[(\"" << label << "\")]"; break;
                     case NodeKind::View: out << "([\"" << label << "\"])"; break;
                     case NodeKind::Dataset: out << "[/\"" << label << "\"/]"; break;
-                    case NodeKind::External: out << "{{\"" << label << "\"}}"; break;
+                    case NodeKind::External:
+                        if (n.variant == "kafka") out << "[/\"" << label << "\"/]";
+                        else out << "{{\"" << label << "\"}}";
+                        break;
+                    case NodeKind::Pipeline: out << "[[\"" << label << "\"]]"; break;
                     case NodeKind::Query: out << ">\"" << label << "\"]"; break;
                     default: out << "[\"" << label << "\"]";
                 }

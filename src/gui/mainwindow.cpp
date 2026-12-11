@@ -190,13 +190,19 @@ void MainWindow::buildUi() {
     lf->addRow(directionLabel_, direction_);
     lf->addRow(groupLabel_, group_);
     split_ = new QCheckBox;
+    flow_ = new QCheckBox;
+    flow_->setChecked(true);
+    mergeTech_ = new QCheckBox;
+    mergeTech_->setChecked(true);
     legend_ = new QCheckBox;
     legend_->setChecked(true);
     edgeLabels_ = new QCheckBox;
     queries_ = new QCheckBox;
     queries_->setChecked(true);
     allPython_ = new QCheckBox;
+    lf->addRow(flow_);
     lf->addRow(split_);
+    lf->addRow(mergeTech_);
     lf->addRow(legend_);
     lf->addRow(edgeLabels_);
     lf->addRow(queries_);
@@ -445,6 +451,10 @@ void MainWindow::retranslate() {
     group_->setItemText(1, L("by file"));
     group_->setItemText(2, L("no groups"));
     split_->setText(L("One page per DAG"));
+    flow_->setText(L("Data flow page"));
+    flow_->setToolTip(L("A first page where each DAG is one block between the tables, Kafka topics and S3 it reads and writes. Added when there are two or more DAGs."));
+    mergeTech_->setText(L("Merge x_tmp, x_local into x"));
+    mergeTech_->setToolTip(L("Technical copies of a table (_tmp, _tmp_local, _local, _new, _old, _bak ...) are shown as the table itself."));
     legend_->setText(L("Legend"));
     edgeLabels_->setText(L("Statement types on SQL links"));
     queries_->setText(L("Show SELECT queries that write nothing"));
@@ -532,6 +542,8 @@ void MainWindow::loadSettings() {
     direction_->setCurrentIndex(st.value("direction", 0).toInt());
     group_->setCurrentIndex(st.value("group", 0).toInt());
     split_->setChecked(st.value("split", false).toBool());
+    flow_->setChecked(st.value("flow", true).toBool());
+    mergeTech_->setChecked(st.value("mergeTechTables", true).toBool());
     legend_->setChecked(st.value("legend", true).toBool());
     edgeLabels_->setChecked(st.value("edgeLabels", false).toBool());
     queries_->setChecked(st.value("queries", true).toBool());
@@ -550,6 +562,8 @@ void MainWindow::saveSettings() {
     st.setValue("direction", direction_->currentIndex());
     st.setValue("group", group_->currentIndex());
     st.setValue("split", split_->isChecked());
+    st.setValue("flow", flow_->isChecked());
+    st.setValue("mergeTechTables", mergeTech_->isChecked());
     st.setValue("legend", legend_->isChecked());
     st.setValue("edgeLabels", edgeLabels_->isChecked());
     st.setValue("queries", queries_->isChecked());
@@ -597,6 +611,7 @@ void MainWindow::updateModeUi(bool resetTaskSql) {
     const bool dags = m != d2d::Mode::Sql;
     const bool sql = m != d2d::Mode::Dag;
     split_->setEnabled(dags);
+    flow_->setEnabled(dags);
     allPython_->setEnabled(dags || taskSql_->isChecked());
     group_->setEnabled(sql);
     groupLabel_->setEnabled(sql);
@@ -661,6 +676,8 @@ bool MainWindow::collectOptions(d2d::Options& opt, QString& error) {
     opt.leftToRight = direction_->currentIndex() == 0;
     opt.sqlGroup = group_->currentIndex() == 1 ? "file" : (group_->currentIndex() == 2 ? "none" : "schema");
     opt.split = split_->isChecked();
+    opt.flow = flow_->isChecked();
+    opt.mergeTechTables = mergeTech_->isChecked();
     opt.legend = legend_->isChecked();
     opt.edgeLabels = edgeLabels_->isChecked();
     opt.queries = queries_->isChecked();
@@ -952,11 +969,12 @@ int MainWindow::selfTest(const QStringList& in, const QString& output) {
         const QString shots = qEnvironmentVariable("D2D_SCREENSHOT_DIR");
         if (!shots.isEmpty()) {
             search_->clear();
-            pages_->setCurrentIndex(0);
+            pages_->setCurrentIndex(std::clamp(qEnvironmentVariableIntValue("D2D_SCREENSHOT_PAGE"), 0, pages_->count() - 1));
             resize(1360, 820);
             show();
             QApplication::processEvents();
-            view_->zoomToReadable();
+            if (qEnvironmentVariableIsSet("D2D_SCREENSHOT_FIT")) view_->zoomToFit();
+            else view_->zoomToReadable();
             const QString sel = qEnvironmentVariable(m == d2d::Mode::Sql ? "D2D_SCREENSHOT_SELECT_SQL" : "D2D_SCREENSHOT_SELECT");
             if (!sel.isEmpty()) view_->selectNode(sel);
             QApplication::processEvents();

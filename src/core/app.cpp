@@ -2,6 +2,8 @@
 #include "app.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <cstring>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -183,6 +185,217 @@ void groupLineage(Graph& g, const std::string& mode) {
     }
 }
 
+// Drops reads of a table by the task (or DAG) that also writes it.
+void dropReadsOfOwnWrites(Graph& g) {
+    std::set<std::pair<std::string, std::string>> writes;
+    for (auto& e : g.edges()) {
+        if (e.kind == EdgeKind::TaskWrite) writes.insert({e.from, e.to});
+    }
+    bool any = false;
+    for (auto& e : g.edges()) any = any || (e.kind == EdgeKind::TaskRead && writes.count({e.to, e.from}));
+    if (!any) return;
+    Graph out;
+    out.name = g.name;
+    for (auto& n : g.nodes()) out.addNode(n.id, n.kind, n.label) = n;
+    for (auto& e : g.edges()) {
+        if (e.kind == EdgeKind::TaskRead && writes.count({e.to, e.from})) continue;
+        out.addEdge(e.from, e.to, e.kind, e.label, e.tooltip);
+    }
+    g = std::move(out);
+}
+
+// On the data flow page, tables that are only read (reference data) get their own box
+// when their schema also has tables that the DAGs write.
+void splitReadOnlySchemas(Graph& g) {
+    std::map<std::string, std::pair<int, int>> roles;  // schema id -> (read only, written)
+    for (auto& n : g.nodes()) {
+        if ((n.kind != NodeKind::Table && n.kind != NodeKind::View) || n.parent.empty()) continue;
+        auto& r = roles[n.parent];
+        (n.variant == "source" ? r.first : r.second) += 1;
+    }
+    for (auto& [schema, r] : roles) {
+        if (r.first == 0 || r.second == 0) continue;
+        const Node* c = g.find(schema);
+        if (!c) continue;
+        const std::string label = c->label;
+        Node& ro = g.addNode(schema + "#read", NodeKind::Schema, label);
+        ro.subtitle = "schema · read only";
+        for (auto& n : g.nodes()) {
+            if (n.parent == schema && n.variant == "source" && (n.kind == NodeKind::Table || n.kind == NodeKind::View))
+                n.parent = ro.id;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Technical copies of tables: x_tmp, x_tmp_local, x_local ... are shown as x.
+// ---------------------------------------------------------------------------
+std::string techBase(const std::string& name) {
+    static const char* suffixes[] = {"_tmp_local", "_temp_local", "_tmp_dist", "_local", "_tmp", "_temp",
+                                     "_new",       "_old",        "_bak",     "_backup", "_swap", "_shadow",
+                                     "_staging",   "_distributed", "_dist"};
+    const std::string low = toLower(name);
+    for (const char* suf : suffixes) {
+        const size_t n = std::strlen(suf);
+        if (low.size() > n + 1 && low.compare(low.size() - n, n, suf) == 0) {
+            std::string base = name.substr(0, name.size() - n);
+            if (base.back() == '.' || base.back() == '_') return name;
+            return base;
+        }
+    }
+    return name;
+}
+
+// Merges the technical copies of a table into the table when the table itself is on the
+// page, or when two or more copies point to the same name. Also drops reads of a table by
+// the task (or DAG) that writes it, which such merges leave behind.
+void mergeTechTables(Graph& g) {
+    std::map<std::string, std::vector<std::string>> variants;  // base id -> copy ids
+    for (auto& n : g.nodes()) {
+        if (n.kind != NodeKind::Table && n.kind != NodeKind::View) continue;
+        if (n.id.compare(0, 4, "tbl:") != 0) continue;
+        std::string name = n.id.substr(4);
+        std::string base = techBase(name);
+        if (base != name) variants["tbl:" + base].push_back(n.id);
+    }
+    std::unordered_map<std::string, std::string> remap;
+    for (auto& v : variants) {
+        if (g.has(v.first) || v.second.size() >= 2) {
+            for (auto& id : v.second) remap[id] = v.first;
+        }
+    }
+    if (remap.empty()) return;
+    auto to = [&](const std::string& id) {
+        auto it = remap.find(id);
+        return it == remap.end() ? id : it->second;
+    };
+    Graph out;
+    out.name = g.name;
+    std::map<std::string, std::vector<std::string>> copies;
+    for (auto& n : g.nodes()) {
+        const std::string id = to(n.id);
+        const bool isCopy = id != n.id;
+        const bool existed = out.has(id);
+        Node& m = out.addNode(id, n.kind, isCopy ? id.substr(4) : n.label);
+        if (!isCopy) {
+            // The table itself: its own look wins over a copy seen first.
+            m.kind = n.kind;
+            m.label = n.label;
+            m.variant = n.variant;
+            m.subtitle = n.subtitle;
+            m.parent = n.parent;
+            if (!n.tooltip.empty()) m.tooltip = n.tooltip;
+        } else {
+            copies[id].push_back(n.id.substr(4));
+            if (!existed) m.tooltip = id.substr(4);
+        }
+        for (auto& f : n.files) Graph::addFile(m, f);
+    }
+    for (auto& c : copies) {
+        Node* m = out.find(c.first);
+        m->tooltip += "\nalso: " + join(c.second, ", ");
+    }
+    std::set<std::pair<std::string, std::string>> writes;
+    for (auto& e : g.edges()) {
+        if (e.kind == EdgeKind::TaskWrite) writes.insert({to(e.from), to(e.to)});
+    }
+    for (auto& e : g.edges()) {
+        std::string a = to(e.from), b = to(e.to);
+        if (e.kind == EdgeKind::TaskRead && writes.count({b, a})) continue;
+        out.addEdge(a, b, e.kind, e.label, e.tooltip);
+    }
+    g = std::move(out);
+}
+
+// Data outside SQL tables that tasks read or write: "kafka:topic", "kafka", "s3", "s3://...", "sftp" ...
+std::string systemTitle(const std::string& sys) {
+    static const std::map<std::string, std::string> names = {
+        {"clickhouse", "ClickHouse"}, {"postgres", "PostgreSQL"}, {"greenplum", "Greenplum"}, {"mysql", "MySQL"},
+        {"oracle", "Oracle"},         {"mssql", "MS SQL"},        {"hive", "Hive"},           {"bigquery", "BigQuery"},
+        {"redshift", "Redshift"},     {"snowflake", "Snowflake"}, {"mongodb", "MongoDB"},     {"redis", "Redis"},
+        {"api", "API"},               {"http", "HTTP API"},       {"gcs", "GCS"},             {"hdfs", "HDFS"},
+        {"sftp", "SFTP"},             {"ftp", "FTP"},             {"local", "Local files"},   {"elastic", "Elasticsearch"},
+        {"vertica", "Vertica"},       {"trino", "Trino"},         {"azure", "Azure Blob"},    {"adls", "ADLS"}};
+    auto it = names.find(sys);
+    if (it != names.end()) return it->second;
+    if (sys.size() <= 4) return toUpper(sys);
+    std::string r = sys;
+    r[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(r[0])));
+    return r;
+}
+
+std::string storeNode(Graph& g, const std::string& what) {
+    const std::string id = "io:" + what;
+    if (g.has(id)) return id;
+    Node& n = g.addNode(id, NodeKind::External, what);
+    n.tooltip = what;
+    if (startsWith(what, "kafka")) {
+        n.variant = "kafka";
+        n.label = what.size() > 6 ? what.substr(6) : std::string("Kafka");
+        n.subtitle = what.size() > 6 ? "Kafka topic" : "message broker";
+    } else if (startsWith(what, "s3")) {
+        n.variant = "s3";
+        n.label = what == "s3" ? std::string("S3") : what;
+        n.subtitle = "object storage";
+    } else {
+        n.variant = "system";
+        n.label = systemTitle(what);
+        n.subtitle = "external system";
+    }
+    return id;
+}
+
+// A DAG named like KAFKA2S3_orders or s3_to_ch_orders moves data from one system to another.
+// Returns the stores, or empty strings. SQL databases come back as "sql:<name>".
+std::pair<std::string, std::string> nameHint(const std::string& dagId) {
+    static const std::map<std::string, std::string> systems = {
+        {"kafka", "kafka"},          {"s3", "s3"},
+        {"minio", "s3"},             {"gcs", "gcs"},
+        {"hdfs", "hdfs"},            {"sftp", "sftp"},
+        {"ftp", "ftp"},              {"api", "api"},
+        {"http", "http"},            {"mongo", "mongodb"},
+        {"mongodb", "mongodb"},      {"redis", "redis"},
+        {"elastic", "elastic"},      {"ch", "sql:clickhouse"},
+        {"clickhouse", "sql:clickhouse"}, {"pg", "sql:postgres"},
+        {"postgres", "sql:postgres"}, {"gp", "sql:greenplum"},
+        {"greenplum", "sql:greenplum"}, {"mysql", "sql:mysql"},
+        {"oracle", "sql:oracle"},    {"mssql", "sql:mssql"},
+        {"hive", "sql:hive"},        {"bq", "sql:bigquery"},
+        {"bigquery", "sql:bigquery"}, {"redshift", "sql:redshift"},
+        {"snowflake", "sql:snowflake"}, {"vertica", "sql:vertica"}};
+    const std::string low = toLower(dagId);
+    std::vector<std::string> words;
+    std::string cur;
+    for (char c : low) {
+        if (std::isalnum(static_cast<unsigned char>(c))) {
+            cur += c;
+        } else {
+            words.push_back(cur);
+            cur.clear();
+        }
+    }
+    words.push_back(cur);
+    auto sys = [&](const std::string& w) {
+        auto it = systems.find(w);
+        return it == systems.end() ? std::string() : it->second;
+    };
+    // a2b_...
+    if (!words.empty()) {
+        const std::string& w = words[0];
+        for (size_t p = 1; p + 1 < w.size(); ++p) {
+            if (w[p] != '2') continue;
+            std::string a = sys(w.substr(0, p)), b = sys(w.substr(p + 1));
+            if (!a.empty() && !b.empty()) return {a, b};
+        }
+    }
+    // a_to_b_...
+    if (words.size() >= 3 && words[1] == "to") {
+        std::string a = sys(words[0]), b = sys(words[2]);
+        if (!a.empty() && !b.empty()) return {a, b};
+    }
+    return {};
+}
+
 // ---------------------------------------------------------------------------
 // DAG pages
 // ---------------------------------------------------------------------------
@@ -274,6 +487,17 @@ public:
                     addSqlAnalysis(sqlCtx_, a, loc, via);
                     ts.analyses.emplace_back(std::move(a), loc);
                 }
+                for (auto& text : t.codeSql) {
+                    SqlAnalysis a = analyzeSql(text, {});
+                    if (a.statements.empty()) continue;
+                    // Checks such as SELECT count() inside the code are not part of the lineage.
+                    SqlAnalysis writes;
+                    for (auto& st : a.statements) {
+                        if (!st.isQuery) writes.statements.push_back(st);
+                    }
+                    addSqlAnalysis(sqlCtx_, writes, loc, via);
+                    ts.analyses.emplace_back(std::move(a), loc);
+                }
                 if (!ts.analyses.empty() || !ts.missingFiles.empty()) taskSql_[{static_cast<int>(i), t.id}] = std::move(ts);
             }
         }
@@ -355,6 +579,8 @@ public:
                     n.tooltip = in;
                     g.addEdge(n.id, tn, EdgeKind::Dataset);
                 }
+                for (auto& r : t.reads) g.addEdge(storeNode(g, r), tn, EdgeKind::TaskRead);
+                for (auto& w : t.writes) g.addEdge(tn, storeNode(g, w), EdgeKind::TaskWrite);
                 auto it = taskSql_.find({di, t.id});
                 if (it == taskSql_.end()) continue;
                 for (auto& f : it->second.missingFiles) {
@@ -386,9 +612,101 @@ public:
                 }
             }
         }
-        classifyTables(g);
+        // Stores that only the DAG name tells about (KAFKA2S3_...): linked to the only task, or the DAG.
+        for (int di : members) {
+            const GlobalDag& gd = dags[static_cast<size_t>(di)];
+            std::string at = "dag:" + gd.key;
+            if (gd.dag.tasks.size() == 1) at += "/t:" + gd.dag.tasks[0].id;
+            addHints(g, di, at);
+        }
         return g;
     }
+
+    // One block per DAG, between the data it reads and writes.
+    Graph buildFlow() {
+        Graph g;
+        g.name = "Data flow";
+        for (size_t i = 0; i < dags.size(); ++i) {
+            const GlobalDag& gd = dags[i];
+            const PyDag& d = gd.dag;
+            const std::string pn = "dag:" + gd.key;
+            Node& n = g.addNode(pn, NodeKind::Pipeline, d.id);
+            std::vector<std::string> meta;
+            if (!d.kind.empty() && d.kind != "Airflow DAG") meta.push_back(d.kind);
+            if (!d.schedule.empty() && d.schedule != "None") meta.push_back("schedule: " + d.schedule);
+            meta.push_back(std::to_string(d.tasks.size()) + (d.tasks.size() == 1 ? " task" : " tasks"));
+            std::string desc = trim(d.description);
+            size_t nl = desc.find('\n');
+            if (nl != std::string::npos) desc = trim(desc.substr(0, nl));
+            desc = utf8Truncate(desc, 140);
+            n.subtitle = (desc.empty() ? std::string() : desc + "\n") + join(meta, " · ");
+            std::vector<std::string> tip;
+            if (!d.description.empty()) tip.push_back(d.description);
+            if (!d.tags.empty()) tip.push_back("tags: " + join(d.tags, ", "));
+            n.tooltip = join(tip, "\n");
+            Graph::addFile(n, gd.file + (d.line ? ":" + std::to_string(d.line) : std::string()));
+        }
+        for (size_t i = 0; i < dags.size(); ++i) {
+            const GlobalDag& gd = dags[i];
+            const int di = static_cast<int>(i);
+            const std::string pn = "dag:" + gd.key;
+            for (auto& ds : gd.dag.scheduleDatasets) {
+                Node& n = g.addNode("ds:" + ds, NodeKind::Dataset, ds);
+                n.tooltip = ds;
+                g.addEdge(n.id, pn, EdgeKind::Dataset, "schedule");
+            }
+            for (auto& t : gd.dag.tasks) {
+                if (!t.externalDag.empty()) g.addEdge(flowDagNode(g, t.externalDag), pn, EdgeKind::CrossDag, "waits for");
+                if (!t.triggerDag.empty()) g.addEdge(pn, flowDagNode(g, t.triggerDag), EdgeKind::CrossDag, "triggers");
+                for (auto& o : t.outlets) {
+                    Node& n = g.addNode("ds:" + o, NodeKind::Dataset, o);
+                    n.tooltip = o;
+                    g.addEdge(pn, n.id, EdgeKind::Dataset, {}, t.label);
+                }
+                for (auto& in : t.inlets) {
+                    Node& n = g.addNode("ds:" + in, NodeKind::Dataset, in);
+                    n.tooltip = in;
+                    g.addEdge(n.id, pn, EdgeKind::Dataset, {}, t.label);
+                }
+                for (auto& r : t.reads) g.addEdge(storeNode(g, r), pn, EdgeKind::TaskRead, {}, t.label);
+                for (auto& w : t.writes) g.addEdge(pn, storeNode(g, w), EdgeKind::TaskWrite, {}, t.label);
+                auto it = taskSql_.find({di, t.id});
+                if (it == taskSql_.end()) continue;
+                for (auto& [analysis, loc] : it->second.analyses) {
+                    for (auto& st : analysis.statements) {
+                        for (auto& src : st.sources) {
+                            addTableNode(g, src, false, false, false);
+                            g.addEdge(tableId(src), pn, EdgeKind::TaskRead, {}, t.label);
+                        }
+                        for (auto& src : st.externalSources) {
+                            Node& n = g.addNode("ext:" + src, NodeKind::External, src);
+                            n.tooltip = src;
+                            g.addEdge(n.id, pn, EdgeKind::TaskRead, {}, t.label);
+                        }
+                        for (auto& dst : st.targets) {
+                            addTableNode(g, dst, st.targetIsView, st.targetIsTemp, false);
+                            g.addEdge(pn, tableId(dst), EdgeKind::TaskWrite, {}, t.label);
+                        }
+                        for (auto& dst : st.externalTargets) {
+                            Node& n = g.addNode("ext:" + dst, NodeKind::External, dst);
+                            n.tooltip = dst;
+                            g.addEdge(pn, n.id, EdgeKind::TaskWrite, {}, t.label);
+                        }
+                    }
+                }
+            }
+            addHints(g, di, pn);
+        }
+        for (auto& dep : deps) {
+            if (dep.first.dag == dep.second.dag) continue;
+            g.addEdge("dag:" + dags[static_cast<size_t>(dep.first.dag)].key,
+                      "dag:" + dags[static_cast<size_t>(dep.second.dag)].key, EdgeKind::CrossDag);
+        }
+        return g;
+    }
+
+    // True if the flow page has something to show besides the DAG blocks.
+    static bool hasFlow(const Graph& g) { return !g.edges().empty(); }
 
     int taskCount() const {
         int n = 0;
@@ -409,6 +727,48 @@ private:
     std::set<std::string> keys_;
     std::vector<std::pair<PyRef, std::string>> assetDeps_;
     std::map<std::pair<int, std::string>, TaskSql> taskSql_;
+
+    bool readsOrWrites(int di, bool write, const std::string& store) const {
+        const GlobalDag& gd = dags[static_cast<size_t>(di)];
+        const bool sql = startsWith(store, "sql:");
+        for (auto& t : gd.dag.tasks) {
+            for (auto& x : write ? t.writes : t.reads) {
+                if (!sql && (x == store || startsWith(x, store + ":") || startsWith(x, store + "://"))) return true;
+            }
+            if (!sql) continue;
+            auto it = taskSql_.find({di, t.id});
+            if (it == taskSql_.end()) continue;
+            for (auto& a : it->second.analyses) {
+                for (auto& st : a.first.statements) {
+                    if (!(write ? st.targets : st.sources).empty()) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    void addHints(Graph& g, int di, const std::string& at) {
+        auto hint = nameHint(dags[static_cast<size_t>(di)].dag.id);
+        const std::string why = "assumed from the DAG name";
+        if (!hint.first.empty() && !readsOrWrites(di, false, hint.first)) {
+            std::string store = startsWith(hint.first, "sql:") ? hint.first.substr(4) : hint.first;
+            g.addEdge(storeNode(g, store), at, EdgeKind::TaskRead, {}, why);
+        }
+        if (!hint.second.empty() && !readsOrWrites(di, true, hint.second)) {
+            std::string store = startsWith(hint.second, "sql:") ? hint.second.substr(4) : hint.second;
+            g.addEdge(at, storeNode(g, store), EdgeKind::TaskWrite, {}, why);
+        }
+    }
+
+    std::string flowDagNode(Graph& g, const std::string& dagId) {
+        for (auto& gd : dags) {
+            if (gd.dag.id == dagId) return "dag:" + gd.key;
+        }
+        Node& n = g.addNode("xdag:" + dagId, NodeKind::External, "DAG " + dagId);
+        n.variant = "dag";
+        n.tooltip = "DAG defined outside the scanned files";
+        return n.id;
+    }
 
     std::string refNode(const Graph& g, const PyRef& r) const {
         const std::string base = "dag:" + dags[static_cast<size_t>(r.dag)].key;
@@ -512,6 +872,34 @@ const std::set<std::string>& skippedDirs() {
     return s;
 }
 
+bool samePath(const std::string& a, const std::string& b) {
+#ifdef _WIN32
+    return toLower(normalizeSlashes(a)) == toLower(normalizeSlashes(b));
+#else
+    return normalizeSlashes(a) == normalizeSlashes(b);
+#endif
+}
+
+const SourceFile* findByAbsPath(const std::vector<SourceFile>& files, const std::string& path) {
+    for (auto& f : files) {
+        if (!f.absPath.empty() && samePath(f.absPath, path)) return &f;
+    }
+    return nullptr;
+}
+
+// Reads a file that pipeline code opens: from the scanned files, or else from disk.
+bool readCodeFile(const std::vector<SourceFile>& files, const std::string& path, std::string& text) {
+    if (const SourceFile* f = findByAbsPath(files, path)) {
+        text = f->text;
+        return true;
+    }
+    std::error_code ec;
+    fs::path p = pathFromUtf8(path);
+    if (!p.is_absolute() || !fs::is_regular_file(p, ec)) return false;
+    if (fs::file_size(p, ec) > 20u * 1024u * 1024u || ec) return false;
+    return readTextFile(p, text);
+}
+
 bool isSqlExt(const std::string& ext) {
     static const std::set<std::string> s = {".sql", ".hql", ".ddl", ".dml", ".psql", ".pgsql", ".tsql", ".bql"};
     return s.count(toLower(ext)) != 0;
@@ -528,30 +916,50 @@ std::vector<Graph> buildGraphs(const std::vector<SourceFile>& files, const Optio
     const bool dagPages = opt.mode != Mode::Sql;
     const bool readPython = dagPages || useTaskSql(opt);
 
-    for (const auto& f : files) {
-        if (!f.isSql) continue;
-        ++stats.sqlFiles;
-        // In Dag mode the files are only used to resolve sql="file.sql" of tasks.
-        if (!lineagePage) continue;
-        SqlAnalysis a = analyzeSql(f.text, fileStem(f.path));
-        addSqlAnalysis(sqlCtx, a, f.path, {});
-    }
-
     DagBuilder builder(files, opt, sqlCtx);
+    // SQL files that task code reads (open(...).read()): their SQL is shown as the task's SQL.
+    std::set<std::string> usedByTasks;
     if (readPython) {
+        PyOptions po;
+        po.readFile = [&files](const std::string& path, std::string& text) { return readCodeFile(files, path, text); };
         for (const auto& f : files) {
             if (f.isSql) continue;
             ++stats.pyFiles;
             if (!opt.allPython && !looksLikePipelineCode(f.text)) continue;
-            PyAnalysis a = analyzePython(f.text, fileStem(f.path));
+            po.path = normalizeSlashes(f.absPath.empty() ? f.path : f.absPath);
+            PyAnalysis a = analyzePython(f.text, fileStem(f.path), po);
             if (a.parseErrors > 0) {
                 stats.warnings.push_back(f.path + ": " + std::to_string(a.parseErrors) +
                                          " statement(s) could not be parsed and were skipped");
             }
             if (a.dags.empty()) continue;
             ++stats.pipelineFiles;
+            for (auto& d : a.dags) {
+                for (auto& t : d.tasks) {
+                    for (auto& u : t.usedFiles) {
+                        const SourceFile* sf = findByAbsPath(files, u);
+                        if (!sf || !sf->isSql) continue;
+                        usedByTasks.insert(sf->path);
+                        // Read but not passed to a call we could see: still the task's SQL.
+                        if (t.sqlTexts.empty() && t.codeSql.empty()) t.sqlFiles.push_back(sf->path);
+                    }
+                }
+            }
             builder.addFile(f, std::move(a));
         }
+    }
+
+    for (const auto& f : files) {
+        if (!f.isSql) continue;
+        ++stats.sqlFiles;
+        // In Dag mode the files are only used to resolve sql="file.sql" of tasks.
+        if (!lineagePage) continue;
+        if (useTaskSql(opt) && usedByTasks.count(f.path)) continue;
+        SqlAnalysis a = analyzeSql(f.text, fileStem(f.path));
+        addSqlAnalysis(sqlCtx, a, f.path, {});
+    }
+
+    if (readPython) {
         builder.resolveAssets();
         builder.analyzeTaskSql();
     }
@@ -561,18 +969,39 @@ std::vector<Graph> buildGraphs(const std::vector<SourceFile>& files, const Optio
         stats.dags = static_cast<int>(builder.dags.size());
         stats.tasks = builder.taskCount();
     }
+    auto finishPage = [&](Graph& g, bool grouped) {
+        if (opt.mergeTechTables) mergeTechTables(g);
+        classifyTables(g);
+        if (grouped) {
+            dropReadsOfOwnWrites(g);
+            classifyTables(g);
+            groupLineage(g, opt.sqlGroup == "file" ? std::string("schema") : opt.sqlGroup);
+            splitReadOnlySchemas(g);
+        }
+    };
     if (dagPages && !builder.dags.empty()) {
+        // With one DAG its own page already shows the same.
+        if (opt.flow && builder.dags.size() >= 2) {
+            Graph flow = builder.buildFlow();
+            if (DagBuilder::hasFlow(flow)) {
+                finishPage(flow, true);
+                pages.push_back(std::move(flow));
+            }
+        }
         if (opt.split) {
             for (size_t i = 0; i < builder.dags.size(); ++i) {
                 pages.push_back(builder.buildPage({static_cast<int>(i)}, builder.dags[i].key));
+                finishPage(pages.back(), false);
             }
         } else {
             std::vector<int> all(builder.dags.size());
             for (size_t i = 0; i < all.size(); ++i) all[i] = static_cast<int>(i);
             pages.push_back(builder.buildPage(all, builder.dags.size() == 1 ? builder.dags[0].key : "DAGs"));
+            finishPage(pages.back(), false);
         }
     }
     if (lineagePage && !lineage.empty()) {
+        if (opt.mergeTechTables) mergeTechTables(lineage);
         classifyTables(lineage);
         groupLineage(lineage, opt.sqlGroup);
         for (auto& n : lineage.nodes()) {

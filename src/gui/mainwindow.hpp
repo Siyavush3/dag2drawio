@@ -121,6 +121,8 @@ private:
     QLabel* groupLabel_ = nullptr;
     QComboBox* group_ = nullptr;
     QCheckBox* split_ = nullptr;
+    QCheckBox* flow_ = nullptr;
+    QCheckBox* mergeTech_ = nullptr;
     QCheckBox* legend_ = nullptr;
     QCheckBox* edgeLabels_ = nullptr;
     QCheckBox* queries_ = nullptr;

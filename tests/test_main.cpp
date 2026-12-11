@@ -690,7 +690,12 @@ TEST(split_mode_one_page_per_dag) {
     opt.split = true;
     RunStats stats;
     auto pages = buildGraphs(files, opt, stats);
-    CHECK_EQ(pages.size(), size_t(3));
+    // Data flow, etl, other, SQL lineage
+    CHECK_EQ(pages.size(), size_t(4));
+    CHECK_EQ(pages[0].name, std::string("Data flow"));
+    opt.flow = false;
+    RunStats s2;
+    CHECK_EQ(buildGraphs(files, opt, s2).size(), size_t(3));
 }
 
 size_t countKind(const Graph& g, NodeKind k) {
@@ -760,6 +765,275 @@ TEST(mode_names) {
     CHECK(parseMode("all", m) && m == Mode::All);
     CHECK(!parseMode("tables", m));
     CHECK_EQ(std::string(modeName(Mode::Sql)), std::string("sql"));
+}
+
+// ---------------------------------------------------------------------------
+// Following the code of tasks
+// ---------------------------------------------------------------------------
+TEST(sql_clickhouse_exchange_rename) {
+    auto a = analyzeSql(
+        "EXCHANGE TABLES dw.sales_local AND dw.sales_tmp_local ON CLUSTER main;\n"
+        "RENAME TABLE dw.a TO dw.b, dw.c TO dw.d;\n"
+        "SYSTEM SYNC REPLICA dw.sales_local;");
+    CHECK_EQ(a.statements.size(), size_t(2));
+    CHECK_EQ(a.statements[0].kind, std::string("EXCHANGE"));
+    CHECK_EQ(joined(a.statements[0].targets), std::string("dw.sales_local"));
+    CHECK_EQ(joined(a.statements[0].sources), std::string("dw.sales_tmp_local"));
+    CHECK_EQ(joined(a.statements[1].targets), std::string("dw.b,dw.d"));
+}
+
+TEST(sql_starts_like_sql) {
+    CHECK(startsLikeSql("INSERT INTO t SELECT 1"));
+    CHECK(startsLikeSql("  -- note\n  /* x */ (SELECT a FROM b)"));
+    CHECK(startsLikeSql("with x as (select 1) select * from x"));
+    CHECK(!startsLikeSql("Selected rows: 10"));
+    CHECK(!startsLikeSql("Loading data into the table"));
+    CHECK(!startsLikeSql("SELECT"));
+}
+
+TEST(py_strings_paths_and_fstrings) {
+    PyOptions po;
+    po.path = "/repo/dags/load_sales.py";
+    auto a = analyzePython(R"PY(
+import os
+from os.path import basename, dirname, join
+from pathlib import Path
+NAME = basename(__file__)[:-3]
+with DAG(dag_id=NAME) as dag:
+    EmptyOperator(task_id=f"{dag.dag_id}_start")
+    EmptyOperator(task_id=f"{NAME.upper()}_{len(NAME)}")
+    EmptyOperator(task_id=Path(__file__).stem + "_stem")
+    EmptyOperator(task_id=os.path.splitext(basename(__file__))[0] + "_ext")
+    EmptyOperator(task_id="a,b,c".split(",")[-1] + "_last")
+    EmptyOperator(task_id="_".join(["x", "y"]) + "{}".format("z"))
+    EmptyOperator(task_id="  pad  ".strip() + "-" + "tmpl_$d".replace("$d", "2024"))
+    EmptyOperator(task_id=NAME[-5:])
+    for key in {"k1": 1, "k2": 2}:
+        EmptyOperator(task_id=f"dict_{key}")
+)PY", "x", po);
+    CHECK_EQ(a.dags.size(), size_t(1));
+    CHECK_EQ(a.dags[0].id, std::string("load_sales"));
+    CHECK(findTask(a, "load_sales_start"));
+    CHECK(findTask(a, "load_sales_stem"));
+    CHECK(findTask(a, "load_sales_ext"));
+    CHECK(findTask(a, "c_last"));
+    CHECK(findTask(a, "x_yz"));
+    CHECK(findTask(a, "pad-tmpl_2024"));
+    CHECK(findTask(a, "sales"));
+    CHECK(findTask(a, "dict_k1") && findTask(a, "dict_k2"));
+    // A field that cannot be evaluated keeps its text.
+    auto b = analyzePython("with DAG('d') as dag:\n    EmptyOperator(task_id=f'{cfg.prefix}_x')\n", "d");
+    CHECK(findTask(b, "{cfg.prefix}_x"));
+}
+
+TEST(py_task_code_is_followed) {
+    PyOptions po;
+    po.path = "/repo/dags/sales.py";
+    po.readFile = [](const std::string& path, std::string& text) {
+        if (path != "/repo/dags/sql/sales.sql") return false;
+        text = "SELECT s.id, c.name FROM raw.sales s JOIN raw.customers c ON s.cid = c.id WHERE s.dt >= '$start'";
+        return true;
+    };
+    auto a = analyzePython(R"PY(
+from os.path import basename, dirname, join
+from airflow.decorators import task
+TARGET = "dw.sales"
+SQL_FILE = join(dirname(__file__), "sql", basename(__file__)[:-3] + ".sql")
+TABLES = {"A": "dw.part_a", "B": "dw.part_b"}
+
+def run_sql(conn, sql):
+    conn.execute(sql)
+
+def rebuild(**kwargs):
+    with open(SQL_FILE) as f:
+        select = f.read().replace("$start", kwargs["ds"])
+    run_sql(None, f"CREATE TABLE {TARGET}_tmp AS {TARGET} ENGINE = Memory")
+    run_sql(None, f"INSERT INTO {TARGET}_tmp\n{select}")
+    log.info("SELECT finished")
+    for name in TABLES:
+        run_sql(None, f"INSERT INTO {TABLES[name]} SELECT * FROM {TARGET}_tmp")
+    run_sql(None, f"EXCHANGE TABLES {TARGET} AND {TARGET}_tmp")
+
+def helper_task():
+    pass
+
+with DAG(dag_id=basename(__file__)[:-3]) as dag:
+    @task(task_id=f"{dag.dag_id}_load")
+    def load(**kwargs):
+        rebuild(**kwargs)
+        helper()
+    load()
+    PythonOperator(task_id="classic", python_callable=rebuild)
+)PY", "sales", po);
+    const PyTask* t = findTask(a, "sales_load");
+    CHECK(t != nullptr);
+    if (!t) return;
+    CHECK_EQ(a.dags[0].tasks.size(), size_t(2));  // following the code creates no tasks
+    CHECK_EQ(t->usedFiles.size(), size_t(1));
+    CHECK_EQ(t->usedFiles.empty() ? std::string() : t->usedFiles[0], std::string("/repo/dags/sql/sales.sql"));
+    std::string all = join(t->codeSql, "\n");
+    CHECK(all.find("INSERT INTO dw.sales_tmp\nSELECT s.id") != std::string::npos);
+    CHECK(all.find("$start") != std::string::npos);  // unknown replacement keeps the placeholder
+    CHECK(all.find("INSERT INTO dw.part_a SELECT") != std::string::npos);
+    CHECK(all.find("INSERT INTO dw.part_b SELECT") != std::string::npos);
+    CHECK(all.find("EXCHANGE TABLES dw.sales AND dw.sales_tmp") != std::string::npos);
+    CHECK(all.find("SELECT finished") == std::string::npos);
+    const PyTask* c = findTask(a, "classic");
+    CHECK(c && c->codeSql.size() == t->codeSql.size());
+}
+
+TEST(py_kafka_s3_and_transfers) {
+    auto a = analyzePython(R"PY(
+from airflow.decorators import task
+with DAG("io") as dag:
+    @task
+    def pull(**kwargs):
+        read_messages_from_kafka(**kwargs)
+        upload_to_s3(kwargs["data"], "s3://lake/raw/")
+    pull(topic="clicks")
+    @task
+    def push():
+        producer = KafkaProducer(bootstrap_servers="k:9092")
+        producer.send("alerts", b"x")
+        for batch in load_from_s3(bucket="lake"):
+            pass
+    push()
+    GCSToS3Operator(task_id="copy", gcs_bucket="g", dest_s3_key="s3://lake/copy/")
+    S3ToRedshiftOperator(task_id="to_dw", s3_bucket="lake", table="dw.events")
+)PY", "io");
+    const PyTask* pull = findTask(a, "pull");
+    const PyTask* push = findTask(a, "push");
+    const PyTask* copy = findTask(a, "copy");
+    const PyTask* toDw = findTask(a, "to_dw");
+    CHECK(pull && push && copy && toDw);
+    if (!pull || !push || !copy || !toDw) return;
+    CHECK_EQ(joined(pull->reads), std::string("kafka:clicks"));
+    CHECK_EQ(joined(pull->writes), std::string("s3://lake/raw/"));
+    CHECK_EQ(joined(push->writes), std::string("kafka:alerts"));
+    CHECK_EQ(joined(push->reads), std::string("s3"));
+    CHECK_EQ(joined(copy->reads), std::string("gcs"));
+    CHECK_EQ(joined(copy->writes), std::string("s3"));
+    CHECK_EQ(joined(toDw->reads), std::string("s3://lake"));
+    CHECK(toDw->writes.empty());  // a SQL database: its tables come from the SQL
+}
+
+std::vector<SourceFile> flowFiles() {
+    std::vector<SourceFile> files;
+    SourceFile a;
+    a.path = "dags/kafka2s3_events.py";
+    a.text = R"PY(
+from airflow.decorators import task
+with DAG("kafka2s3_events", description="Events from Kafka to S3") as dag:
+    @task
+    def dump(**kwargs):
+        export_topic_from_kafka(**kwargs)
+    dump(topic="events")
+)PY";
+    files.push_back(a);
+    SourceFile b;
+    b.path = "dags/s3_to_ch_events.py";
+    b.text = R"PY(
+from airflow.decorators import task
+def run(sql):
+    client.execute(sql)
+with DAG("s3_to_ch_events") as dag:
+    @task
+    def load():
+        for t in ["raw.events", "raw.users"]:
+            run(f"CREATE TABLE {t}_tmp_local AS {t}_local ENGINE = MergeTree ORDER BY id")
+            run(f"CREATE TABLE {t}_tmp AS {t}_tmp_local ENGINE = Distributed(c, raw, x)")
+            run(f"INSERT INTO {t}_tmp SELECT * FROM s3('https://lake/{t}.json')")
+            run(f"EXCHANGE TABLES {t}_local AND {t}_tmp_local")
+    load()
+)PY";
+    files.push_back(b);
+    SourceFile c;
+    c.path = "dags/build_mart.py";
+    c.text = R"PY(
+with DAG("build_mart") as dag:
+    SQLExecuteQueryOperator(task_id="mart", sql="INSERT INTO mart.daily SELECT * FROM raw.events JOIN ref.days USING (d)")
+)PY";
+    files.push_back(c);
+    return files;
+}
+
+TEST(build_data_flow_page) {
+    Options opt;
+    RunStats stats;
+    auto pages = buildGraphs(flowFiles(), opt, stats);
+    CHECK(!pages.empty());
+    if (pages.empty()) return;
+    const Graph& f = pages[0];
+    CHECK_EQ(f.name, std::string("Data flow"));
+    CHECK(f.find("dag:kafka2s3_events") && f.find("dag:kafka2s3_events")->kind == NodeKind::Pipeline);
+    CHECK(f.find("dag:kafka2s3_events") && f.find("dag:kafka2s3_events")->subtitle.find("Events from Kafka to S3") == 0);
+    auto has = [&](const std::string& a, const std::string& b) {
+        for (auto& e : f.edges()) {
+            if (e.from == a && e.to == b) return true;
+        }
+        return false;
+    };
+    CHECK(has("io:kafka:events", "dag:kafka2s3_events"));
+    CHECK(has("dag:kafka2s3_events", "io:s3"));             // from the DAG name
+    CHECK(has("dag:s3_to_ch_events", "tbl:raw.events"));    // x_tmp, x_tmp_local, x_local -> x
+    CHECK(has("dag:s3_to_ch_events", "tbl:raw.users"));
+    CHECK(has("tbl:raw.events", "dag:build_mart"));
+    CHECK(has("dag:build_mart", "tbl:mart.daily"));
+    CHECK(!f.has("tbl:raw.events_tmp") && !f.has("tbl:raw.events_local"));
+    CHECK(!has("tbl:raw.events", "dag:s3_to_ch_events"));  // no read of its own table
+    CHECK(f.find("tbl:ref.days") && f.find("tbl:ref.days")->parent == "schema:ref");
+    // The DAG pages and the lineage merge the copies too, unless asked not to.
+    bool lineageTmp = false;
+    for (auto& p : pages) {
+        if (p.name == "SQL lineage") lineageTmp = p.has("tbl:raw.events_tmp");
+    }
+    CHECK(!lineageTmp);
+    opt.mergeTechTables = false;
+    RunStats s2;
+    auto kept = buildGraphs(flowFiles(), opt, s2);
+    CHECK(!kept.empty() && kept[0].has("tbl:raw.events_tmp") && kept[0].has("tbl:raw.events_tmp_local"));
+    // Rendering the page works in every format.
+    std::string xml = renderDrawio({f}, RenderOptions{});
+    CHECK(xml.find("Kafka topic") != std::string::npos);
+    CHECK(renderMermaid({f}, RenderOptions{}).find("[[") != std::string::npos);
+}
+
+TEST(build_reads_sql_file_opened_by_task) {
+    std::vector<SourceFile> files;
+    SourceFile py;
+    py.path = "dags/report.py";
+    py.absPath = "/w/dags/report.py";
+    py.text = R"PY(
+from os.path import join, dirname
+with DAG("report") as dag:
+    @task
+    def build():
+        sql = open(join(dirname(__file__), "sql", "report.sql")).read()
+        hook.run(f"INSERT INTO mart.report {sql}")
+    build()
+)PY";
+    files.push_back(py);
+    SourceFile sql;
+    sql.path = "dags/sql/report.sql";
+    sql.absPath = "/w/dags/sql/report.sql";
+    sql.isSql = true;
+    sql.text = "SELECT * FROM raw.orders";
+    files.push_back(sql);
+    Options opt;
+    RunStats stats;
+    auto pages = buildGraphs(files, opt, stats);
+    CHECK_EQ(pages.size(), size_t(2));
+    if (pages.size() != 2) return;
+    bool write = false;
+    for (auto& e : pages[0].edges()) write = write || (e.to == "tbl:mart.report" && e.kind == EdgeKind::TaskWrite);
+    CHECK(write);
+    // The file is shown through the task, not as a separate SELECT.
+    size_t queries = 0;
+    bool link = false;
+    for (auto& n : pages[1].nodes()) queries += n.kind == NodeKind::Query ? 1 : 0;
+    for (auto& e : pages[1].edges()) link = link || (e.from == "tbl:raw.orders" && e.to == "tbl:mart.report");
+    CHECK_EQ(queries, size_t(0));
+    CHECK(link);
 }
 
 }  // namespace

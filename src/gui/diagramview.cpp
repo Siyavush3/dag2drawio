@@ -39,7 +39,7 @@ class NodeItem : public QGraphicsItem {
 public:
     NodeItem(const d2d::Node& n, const QRectF& rect, double header, int depth)
         : rect_(rect), header_(header), id_(qs(n.id)), label_(qs(n.label)), subtitle_(qs(n.subtitle)),
-          container_(d2d::isContainer(n.kind)) {
+          container_(d2d::isContainer(n.kind)), wrapSub_(n.kind == d2d::NodeKind::Pipeline) {
         d2d::NodeLook look = d2d::nodeLook(n);
         fill_ = QColor(look.fill);
         stroke_ = QColor(look.stroke);
@@ -51,7 +51,7 @@ public:
         setCursor(Qt::PointingHandCursor);
         setZValue(container_ ? depth : 1000 + depth);
         QString tip = "<b>" + label_.toHtmlEscaped() + "</b>";
-        if (!subtitle_.isEmpty()) tip += "<br>" + subtitle_.toHtmlEscaped();
+        if (!subtitle_.isEmpty()) tip += "<br>" + subtitle_.toHtmlEscaped().replace("\n", "<br>");
         if (!n.tooltip.empty()) {
             QString t = qs(n.tooltip);
             if (t.size() > 600) t = t.left(600) + "...";
@@ -223,9 +223,24 @@ private:
     void drawLeafText(QPainter* p, const QRectF& r) {
         QFont f = p->font();
         f.setPixelSize(12);
-        f.setBold(false);
+        f.setBold(wrapSub_);
         QFont s = f;
+        s.setBold(false);
         s.setPixelSize(10);
+        if (wrapSub_ && !subtitle_.isEmpty()) {
+            // A whole DAG: the name on top, then the description and summary, wrapped.
+            QFontMetricsF fm(f), sm(s);
+            QRectF top(r.left(), r.top(), r.width(), fm.height() * 2);
+            QRectF needTop = fm.boundingRect(top, Qt::AlignHCenter | Qt::TextWordWrap, label_);
+            p->setFont(f);
+            p->setPen(QColor(0x1F, 0x1F, 0x1F));
+            p->drawText(QRectF(r.left(), r.top(), r.width(), needTop.height()), Qt::AlignHCenter | Qt::TextWordWrap, label_);
+            QRectF rest(r.left(), r.top() + needTop.height() + 2, r.width(), r.height() - needTop.height() - 2);
+            p->setFont(s);
+            p->setPen(QColor(0x55, 0x55, 0x55));
+            p->drawText(rest, Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, subtitle_);
+            return;
+        }
         const double subH = subtitle_.isEmpty() ? 0 : QFontMetricsF(s).height() + 1;
         QRectF labelRect(r.left(), r.top(), r.width(), r.height() - subH);
         QFontMetricsF fm(f);
@@ -250,6 +265,7 @@ private:
     double header_;
     QString id_, label_, subtitle_;
     bool container_;
+    bool wrapSub_ = false;
     QColor fill_, stroke_, body_;
     d2d::Shape shape_ = d2d::Shape::Rounded;
     bool dashed_ = false;
@@ -650,13 +666,19 @@ QString DiagramView::describe(const QString& id) const {
         case d2d::NodeKind::Schema: kind = n->subtitle == "file" ? L("SQL file") : L("Schema"); break;
         case d2d::NodeKind::Table: kind = L("Table"); break;
         case d2d::NodeKind::View: kind = L("View"); break;
-        case d2d::NodeKind::External: kind = L("External object"); break;
+        case d2d::NodeKind::External:
+            kind = n->variant == "kafka" ? L("Kafka topic")
+                   : n->variant == "s3" ? L("Object storage")
+                   : n->variant == "system" ? L("External system")
+                                            : L("External object");
+            break;
         case d2d::NodeKind::Dataset: kind = L("Dataset"); break;
         case d2d::NodeKind::Query: kind = L("SELECT query"); break;
+        case d2d::NodeKind::Pipeline: kind = L("DAG (whole)"); break;
     }
     QString out = "<b>" + qs(n->label).toHtmlEscaped() + "</b> &nbsp;<span style='color:#666'>" + kind + "</span>";
     if (!n->subtitle.empty() && n->kind != d2d::NodeKind::Schema) {
-        out += "<br>" + qs(n->subtitle).toHtmlEscaped();
+        out += "<br>" + qs(n->subtitle).toHtmlEscaped().replace("\n", "<br>");
     }
     if (!n->variant.empty() && n->kind == d2d::NodeKind::Table) {
         QString role = n->variant == "source" ? L("source (only read)")

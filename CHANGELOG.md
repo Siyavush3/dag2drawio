@@ -23,6 +23,14 @@ First public release.
 - SQL table lineage for many dialects, with CTEs, `MERGE`, `COPY`, `SELECT INTO`,
   T-SQL batches and dbt `ref()` / `source()`.
 - Links from tasks to the tables their SQL reads and writes.
+- The code a task runs is followed: SQL passed to any call, `.sql` files read
+  with `open()`, Kafka topics, S3 and `<A>To<B>Operator` transfers. F-strings with
+  any expression, slices, string methods, `__file__`, `os.path` and `pathlib`.
+- "Data flow" page: each DAG as one block between the tables, Kafka topics and
+  S3 it reads and writes (`--no-flow` to turn it off).
+- Technical copies of tables (`x_tmp`, `x_tmp_local`, `x_local` ...) are shown as
+  the table `x` (`--keep-temp-tables` to show them). ClickHouse `EXCHANGE TABLES`
+  and `RENAME TABLE`.
 - Layered layout with crossing reduction, nested containers, legend, tooltips.
 - Output formats: draw.io (one page or one page per DAG), Mermaid, JSON.
 - Windows installer (x64 with Qt 6, x86 with Qt 5.15 for Windows 7), ZIP, DEB,

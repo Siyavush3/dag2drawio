@@ -36,4 +36,10 @@ SqlAnalysis analyzeSql(const std::string& text, const std::string& modelName = {
 // True if the text looks like a SQL statement (used for strings inside Python code).
 bool looksLikeSql(const std::string& text);
 
+// Stricter: the text starts with a statement that reads or writes data
+// (SELECT, WITH, INSERT, UPDATE, DELETE, MERGE, CREATE, COPY, EXCHANGE, RENAME ...),
+// after spaces, comments and opening brackets. Used for strings passed to calls
+// in Python code, where any string could be a log message.
+bool startsLikeSql(const std::string& text);
+
 }  // namespace d2d

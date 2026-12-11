@@ -20,7 +20,8 @@ enum class NodeKind {
     View,       // SQL view
     External,   // file, stage, URL or DAG that was not found
     Dataset,    // Airflow dataset / asset
-    Query       // a SELECT that does not write anywhere
+    Query,      // a SELECT that does not write anywhere
+    Pipeline    // a whole DAG as one block (data flow page)
 };
 
 enum class EdgeKind {
@@ -41,7 +42,7 @@ struct Node {
     std::string label;
     std::string subtitle;
     NodeKind kind = NodeKind::Task;
-    std::string variant;  // style hint: python, sensor, sql, source, final, temp ...
+    std::string variant;  // style hint: python, sensor, sql, source, final, temp, kafka, s3 ...
     std::string parent;   // id of the container node, empty for top level
     std::string tooltip;
     std::vector<std::string> files;  // "path:line" where the node is defined

@@ -58,6 +58,12 @@ const QHash<QString, QString>& russian() {
         add("by file", "по файлам");
         add("no groups", "без групп");
         add("One page per DAG", "Отдельная страница на каждый DAG");
+        add("Data flow page", "Страница «Потоки данных»");
+        add("A first page where each DAG is one block between the tables, Kafka topics and S3 it reads and writes. Added when there are two or more DAGs.",
+            "Первая страница, где каждый DAG — один блок между таблицами, топиками Kafka и S3, которые он читает и пишет. Появляется, если DAG два или больше.");
+        add("Merge x_tmp, x_local into x", "Объединять x_tmp, x_local с таблицей x");
+        add("Technical copies of a table (_tmp, _tmp_local, _local, _new, _old, _bak ...) are shown as the table itself.",
+            "Технические копии таблицы (_tmp, _tmp_local, _local, _new, _old, _bak ...) показываются как сама таблица.");
         add("Legend", "Легенда");
         add("Statement types on SQL links", "Подписи INSERT / MERGE на связях SQL");
         add("Show SELECT queries that write nothing", "Показывать SELECT, которые ничего не пишут");
@@ -81,6 +87,7 @@ const QHash<QString, QString>& russian() {
         add("Log", "Журнал");
         add("Page", "Страница");
         add("SQL lineage", "Происхождение данных SQL");
+        add("Data flow", "Потоки данных");
         add("Zoom in", "Увеличить");
         add("Zoom out", "Уменьшить");
         add("Fit", "Целиком");
@@ -109,6 +116,10 @@ const QHash<QString, QString>& russian() {
         add("External object", "Внешний объект");
         add("Dataset", "Датасет");
         add("SELECT query", "Запрос SELECT");
+        add("DAG (whole)", "DAG целиком");
+        add("Kafka topic", "Топик Kafka");
+        add("Object storage", "Объектное хранилище");
+        add("External system", "Внешняя система");
         add("Role", "Роль");
         add("source (only read)", "источник (только чтение)");
         add("final (only written)", "итоговая (только запись)");

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,10 @@ struct PyTask {
     std::vector<std::string> sqlFiles;  // *.sql templates from sql=/query= arguments
     std::vector<std::string> inlets, outlets;
     std::string externalDag, externalTask, triggerDag;
+    // Found inside the task's Python code (python_callable, @task body and the functions it calls):
+    std::vector<std::string> reads, writes;  // data outside SQL tables: "kafka:topic", "kafka", "s3", "s3://..."
+    std::vector<std::string> usedFiles;      // files the code reads, e.g. a .sql template opened with open()
+    std::vector<std::string> codeSql;        // SQL passed to calls in that code (cursor.execute(...) and so on)
 };
 
 struct PyGroup {
@@ -61,11 +66,21 @@ struct PyAnalysis {
     int parseErrors = 0;
 };
 
+struct PyOptions {
+    // Path of the file, used for __file__ (for example "dags/sql/" + basename(__file__)).
+    std::string path;
+    // Reads a file the code opens (open(path).read(), Path(path).read_text()).
+    // Returns false if the file is not available. May be empty.
+    std::function<bool(const std::string& path, std::string& text)> readFile;
+};
+
 // Finds DAGs, tasks and their dependencies in Python source code.
 // Supports Airflow (classic operators, TaskFlow API, task groups, dynamic mapping,
 // chain/cross_downstream, datasets), Prefect flows and Dagster jobs/assets.
+// The functions a task runs are followed too: SQL passed to any call becomes the
+// task's SQL, and Kafka topics and S3 become the task's reads and writes.
 // The code is never executed: it is parsed and evaluated symbolically.
-PyAnalysis analyzePython(const std::string& source, const std::string& fileStem);
+PyAnalysis analyzePython(const std::string& source, const std::string& fileStem, const PyOptions& options = {});
 
 // Cheap check if a Python file is worth parsing.
 bool looksLikePipelineCode(const std::string& source);

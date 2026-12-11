@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // dag2drawio desktop application (Qt Widgets).
 #include <QApplication>
+#include <QDir>
 #include <QIcon>
 #include <QSettings>
 #include <QStringList>
@@ -47,6 +48,10 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "usage: dag2drawio-gui --self-test <output> <input>...\n");
             return 2;
         }
+        // Start from the default settings, not from the ones the user saved.
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
+                           QDir::temp().filePath("dag2drawio-self-test-defaults"));
         gui::MainWindow w;
         QString output = args.at(1);
         return w.selfTest(args.mid(2), output);

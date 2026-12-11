@@ -16,6 +16,22 @@ double containerHeader(const Node& n, const LayoutOptions& opt) {
 }
 
 Box nodeSize(const Node& n) {
+    if (n.kind == NodeKind::Pipeline) {
+        // A whole DAG: bold name, then the description and a summary, wrapped.
+        std::vector<std::string> sub = split(n.subtitle, '\n');
+        double labelLen = static_cast<double>(utf8Length(n.label));
+        double longest = 0;
+        for (auto& l : sub) longest = std::max(longest, static_cast<double>(utf8Length(l)));
+        double w = std::clamp(std::max(labelLen * 8.0, std::min(longest * 6.0, 300.0)) + 34, 200.0, 320.0);
+        double inner = w - 26;
+        double lines = std::max(1.0, std::ceil(labelLen * 8.0 / inner));
+        double subLines = 0;
+        for (auto& l : sub) subLines += std::max(1.0, std::ceil(static_cast<double>(utf8Length(l)) * 6.0 / inner));
+        Box b;
+        b.w = std::round(w);
+        b.h = std::round(std::max(56.0, 24 + 17 * lines + 14 * subLines));
+        return b;
+    }
     const double charW = 7.0;
     double labelLen = static_cast<double>(utf8Length(n.label));
     double subLen = static_cast<double>(utf8Length(n.subtitle));

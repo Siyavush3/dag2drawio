@@ -2,6 +2,7 @@
 #include "sql.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <set>
 #include <unordered_set>
@@ -838,6 +839,36 @@ bool StatementAnalyzer::analyzeHead(size_t k) {
         st.kind = "LOAD";
         return !st.targets.empty();
     }
+    if (h == "EXCHANGE" && (isKw(k + 1, "TABLES") || isKw(k + 1, "TABLE") || isKw(k + 1, "DICTIONARIES"))) {
+        // ClickHouse: EXCHANGE TABLES live AND staged — the staged data becomes the live table.
+        size_t a = parseName(k + 2, name, true);
+        std::string other;
+        if (a > k + 2 && isKw(a, "AND") && parseName(a + 1, other, true) > a + 1) {
+            st.sources.push_back(other);
+            st.targets.push_back(name);
+            st.kind = "EXCHANGE";
+            return true;
+        }
+        return false;
+    }
+    if (h == "RENAME" && isKw(k + 1, "TABLE")) {
+        // ClickHouse / MySQL: RENAME TABLE a TO b [, c TO d]
+        size_t j = k + 2;
+        while (j < e_) {
+            std::string from, to;
+            size_t a = parseName(j, from, true);
+            if (a == j || !isKw(a, "TO")) break;
+            size_t b = parseName(a + 1, to, true);
+            if (b == a + 1) break;
+            st.sources.push_back(from);
+            st.targets.push_back(to);
+            j = b;
+            if (!isSym(j, ",")) break;
+            ++j;
+        }
+        st.kind = "RENAME";
+        return !st.targets.empty();
+    }
     if (h == "ALTER") {
         size_t j = k + 1;
         if (!isKw(j, "TABLE")) return false;
@@ -1012,11 +1043,69 @@ bool looksLikeSql(const std::string& text) {
     if (text.size() < 8) return false;
     if (text.find(' ') == std::string::npos && text.find('\n') == std::string::npos) return false;
     std::string up = toUpper(text);
-    static const char* kws[] = {"SELECT ", "INSERT ", "CREATE ", "MERGE ", "UPDATE ", "DELETE ", "COPY ", "WITH "};
+    static const char* kws[] = {"SELECT ", "INSERT ", "CREATE ", "MERGE ", "UPDATE ", "DELETE ", "COPY ", "WITH ",
+                                "EXCHANGE ", "RENAME "};
     for (auto* k : kws) {
         if (up.find(k) != std::string::npos) return true;
     }
     return false;
+}
+
+bool startsLikeSql(const std::string& text) {
+    size_t i = 0;
+    const size_t n = text.size();
+    for (;;) {
+        while (i < n && (std::isspace(static_cast<unsigned char>(text[i])) || text[i] == '(')) ++i;
+        if (text.compare(i, 2, "--") == 0) {
+            while (i < n && text[i] != '\n') ++i;
+        } else if (text.compare(i, 2, "/*") == 0) {
+            size_t e = text.find("*/", i + 2);
+            i = e == std::string::npos ? n : e + 2;
+        } else {
+            break;
+        }
+    }
+    size_t j = i;
+    while (j < n && (std::isalpha(static_cast<unsigned char>(text[j])) || text[j] == '_')) ++j;
+    if (j == i || j >= n) return false;
+    std::string word = toUpper(text.substr(i, j - i));
+    static const std::unordered_set<std::string> heads = {"SELECT", "WITH",  "INSERT", "UPDATE", "DELETE",  "MERGE",
+                                                          "CREATE", "COPY",  "UPSERT", "REPLACE", "EXCHANGE", "RENAME",
+                                                          "ALTER",  "LOAD",  "UNLOAD", "TRUNCATE"};
+    if (!heads.count(word)) return false;
+    if (text.find_first_of(" \t\r\n", j) != j) return false;
+    // The words that make it a statement, not a sentence that starts with "Select" or "Update".
+    std::string up = " ";
+    for (size_t k = j; k < n; ++k) {
+        char c = text[k];
+        up += std::isspace(static_cast<unsigned char>(c)) ? ' ' : static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    }
+    up += " ";
+    auto has = [&](const char* w) { return up.find(w) != std::string::npos; };
+    auto next = [&]() {
+        size_t a = up.find_first_not_of(' ');
+        if (a == std::string::npos) return std::string();
+        size_t b = up.find_first_of(" (", a);
+        return up.substr(a, b == std::string::npos ? std::string::npos : b - a);
+    };
+    if (word == "SELECT") return has(" FROM ");
+    if (word == "WITH") return has(" AS ") && has("SELECT");
+    if (word == "INSERT" || word == "UPSERT" || word == "REPLACE") return has(" INTO ") || has(" TABLE ") || has(" OVERWRITE ");
+    if (word == "UPDATE") return has(" SET ");
+    if (word == "DELETE") return has(" FROM ") || has(" WHERE ");
+    if (word == "MERGE") return has(" INTO ") || has(" USING ");
+    if (word == "COPY") return has(" INTO ") || has(" FROM ") || has(" TO ");
+    if (word == "EXCHANGE") return next() == "TABLES" || next() == "TABLE" || next() == "DICTIONARIES";
+    if (word == "RENAME" || word == "ALTER") return next() == "TABLE";
+    if (word == "LOAD") return next() == "DATA";
+    if (word == "UNLOAD") return has("(") || has(" TO ");
+    if (word == "CREATE") {
+        static const std::unordered_set<std::string> kinds = {
+            "TABLE", "VIEW",      "OR",       "TEMP",      "TEMPORARY", "MATERIALIZED", "GLOBAL", "LOCAL",
+            "TRANSIENT", "EXTERNAL", "IF",    "DICTIONARY", "UNLOGGED", "VOLATILE",     "MULTISET", "SECURE"};
+        return kinds.count(next()) != 0;
+    }
+    return true;  // TRUNCATE
 }
 
 }  // namespace d2d
