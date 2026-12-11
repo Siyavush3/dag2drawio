@@ -1,0 +1,33 @@
+# Build output
+build*/
+out/
+dist/
+cmake-build-*/
+CMakeUserPresets.json
+Testing/
+*.obj
+*.o
+*.res
+*.pdb
+*.ilk
+*.exe
+*.zip
+*.tar.gz
+*.deb
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# Diagrams made from the examples (docs/ keeps the reference output)
+examples/*.drawio
+/*.drawio
+*.drawio.bkp
+*.drawio.dtmp
+
+# Python
+__pycache__/
+*.pyc

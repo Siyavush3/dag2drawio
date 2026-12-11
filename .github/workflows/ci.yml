@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux GCC, os: ubuntu-latest, cmake_args: "" }
+          - { name: Linux Clang, os: ubuntu-latest, cmake_args: "-DCMAKE_CXX_COMPILER=clang++" }
+          - { name: Windows MSVC x64, os: windows-latest, cmake_args: "-A x64" }
+          - { name: Windows MSVC x86, os: windows-latest, cmake_args: "-A Win32" }
+          - { name: macOS, os: macos-latest, cmake_args: "" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake_args }}
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure

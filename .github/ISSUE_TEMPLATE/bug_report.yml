@@ -1,0 +1,42 @@
+name: Bug report
+description: The diagram is wrong, or the tool fails
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you! A small code sample is the most useful part of a report.
+        Please remove secrets and internal names from the code first.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `dag2drawio --version`
+      placeholder: dag2drawio 1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: System
+      options: [Windows (app), Windows (command line), Linux, macOS]
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command or app options
+      render: shell
+  - type: textarea
+    id: sample
+    attributes:
+      label: Code sample (.py or .sql)
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What the diagram shows, and what you expected
+    validations:
+      required: true

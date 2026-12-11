@@ -1,0 +1,17 @@
+name: Feature request
+description: A framework, SQL syntax or diagram option that is missing
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What do you need?
+      description: For example an operator, a SQL statement or an option.
+    validations:
+      required: true
+  - type: textarea
+    id: sample
+    attributes:
+      label: Code sample
+      description: A small example of the code that should be recognized.
+      render: python
